@@ -4,9 +4,11 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import { Mail, Lock, ArrowRight, Truck, AlertCircle, Loader2, Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { login } from "@/app/actions/auth";
 
 export default function LoginPage() {
+  const router = useRouter();
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -20,6 +22,9 @@ export default function LoginPage() {
     if (result?.error) {
       setError(result.error);
       setIsLoading(false);
+    } else if (result?.redirectUrl) {
+      // ✅ Safely redirect on the client side using the URL returned from the server
+      router.push(result.redirectUrl);
     }
   }
 
@@ -62,6 +67,8 @@ export default function LoginPage() {
                 type="email" 
                 required
                 autoComplete="email"
+                autoFocus
+                onChange={() => setError("")}
                 className="w-full pl-10 pr-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                 placeholder="you@example.com"
               />
@@ -71,7 +78,6 @@ export default function LoginPage() {
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="block text-sm font-medium">Password</label>
-              {/* ✅ FORGOT PASSWORD LINK */}
               <Link 
                 href="/forgot-password" 
                 className="text-xs text-orange-500 hover:text-orange-600 font-medium transition-colors hover:underline cursor-pointer"
@@ -87,6 +93,7 @@ export default function LoginPage() {
                 type={showPassword ? "text" : "password"} 
                 required
                 autoComplete="current-password"
+                onChange={() => setError("")}
                 className="w-full pl-10 pr-12 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                 placeholder="••••••••"
               />

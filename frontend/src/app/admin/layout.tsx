@@ -6,7 +6,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { 
   Shield, BarChart3, Users, Package, Truck, 
   Megaphone, History, Settings, Menu, X, LogOut, MessageSquare, ArrowLeft, Loader2,
-  Layers, CreditCard, AlertTriangle, Lock, Key, Smartphone
+  Layers, CreditCard, AlertTriangle, Lock, Key, Smartphone, Wrench // ✅ ADDED: Wrench icon
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { unlockAdminSession } from "@/app/actions/auth";
@@ -16,6 +16,7 @@ const navItems = [
   { name: "Overview", tab: "overview", icon: BarChart3 },
   { name: "Users", tab: "users", icon: Users },
   { name: "Listings", tab: "listings", icon: Layers },
+  { name: "Equipment", tab: "equipment", icon: Wrench }, // ✅ NEW: Equipment Approval Tab
   { name: "Orders", tab: "orders", icon: Package },
   { name: "Deliveries", tab: "deliveries", icon: Truck },
   { name: "Payments", tab: "payments", icon: CreditCard },

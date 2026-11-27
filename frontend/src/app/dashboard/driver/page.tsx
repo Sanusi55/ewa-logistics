@@ -8,7 +8,7 @@ import {
   CheckCircle, Clock, AlertCircle, Calendar, TrendingUp, Power,
   Package, Settings, ChevronRight, Loader2, DollarSign, X, Key,
   Camera, FileUp, Building2, Plus, AlertTriangle, LogOut, User,
-  Bell, Lock, Trash2, LogOut as LogOutIcon, Shield, Mail
+  Bell, Lock, Trash2, LogOut as LogOutIcon, Shield, Mail, KeyRound
 } from "lucide-react";
 import Link from "next/link";
 import { useToast } from "@/components/providers/toast-provider";
@@ -16,6 +16,7 @@ import { createClient } from "@/lib/supabase/client";
 import { getAvailableJobs, submitDriverBid, confirmDriverDelivery } from "@/app/actions/orders";
 import { createDispute } from "@/app/actions/disputes";
 import { logout } from "@/app/actions/auth";
+import { sendOtp, verifyOtp } from "@/app/actions/otp";
 import MagneticButton from "@/components/magnetic-button";
 import NotificationBell from "@/components/notification-bell";
 import DriverLocationShare from "@/components/driver-location-share";
@@ -144,11 +145,20 @@ export default function DriverDashboardPage() {
   const [isRequestingWithdrawal, setIsRequestingWithdrawal] = useState(false);
   const [withdrawals, setWithdrawals] = useState<any[]>([]);
   const [availableBalance, setAvailableBalance] = useState(0);
+  const [heldBalance, setHeldBalance] = useState(0);
 
   const [showDisputeModal, setShowDisputeModal] = useState(false);
   const [disputeOrderId, setDisputeOrderId] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
   const [isSubmittingDispute, setIsSubmittingDispute] = useState(false);
+
+  // ✅ NEW: OTP Security States
+  const [showOtpModal, setShowOtpModal] = useState(false);
+  const [otpAction, setOtpAction] = useState<"withdrawal" | "update_bank" | null>(null);
+  const [otp, setOtp] = useState("");
+  const [isSendingOtp, setIsSendingOtp] = useState(false);
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+  const [otpSessionId, setOtpSessionId] = useState<string | null>(null);
 
   const nigerianBanks = [
     "Access Bank", "Citibank", "Ecobank", "Fidelity Bank", "First Bank",
@@ -372,13 +382,35 @@ export default function DriverDashboardPage() {
     if (data) setWithdrawals(data);
   };
 
+  // ✅ UPDATED: Fetch both Held and Available earnings
   const loadEarnings = async () => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
-    const { data } = await supabase.from("driver_earnings").select("amount").eq("user_id", user.id).eq("status", "available");
-    if (data) {
-      const total = data.reduce((sum: number, item: any) => sum + (item.amount || 0), 0);
-      setAvailableBalance(total);
+
+    console.log("🔍 Loading driver earnings for user:", user.id);
+    
+    const { data, error } = await supabase
+      .from("driver_earnings")
+      .select("amount, status")
+      .eq("user_id", user.id);
+
+    if (error) {
+      console.error("❌ Error loading driver earnings:", error);
+    } else {
+      console.log("📊 Raw driver earnings data:", data);
+      if (data) {
+        const availableTotal = data
+          .filter((item: any) => item.status === "available")
+          .reduce((sum: number, item: any) => sum + (item.amount || 0), 0);
+        
+        const heldTotal = data
+          .filter((item: any) => item.status === "held" || item.status === "pending")
+          .reduce((sum: number, item: any) => sum + (item.amount || 0), 0);
+        
+        console.log("✅ Calculated available balance:", availableTotal, "held:", heldTotal);
+        setAvailableBalance(availableTotal);
+        setHeldBalance(heldTotal);
+      }
     }
   };
 
@@ -404,7 +436,28 @@ export default function DriverDashboardPage() {
     }
   };
 
-  const handleRequestWithdrawal = async (e: React.FormEvent) => {
+  // ✅ NEW: OTP Sending Logic
+  const handleSendOtp = async () => {
+    setIsSendingOtp(true);
+    try {
+      const result = await sendOtp(otpAction || "withdrawal");
+      if (result.error) {
+        addToast({ type: "error", title: "OTP Failed", message: result.error });
+        setShowOtpModal(false);
+      } else {
+        setOtpSessionId(result.sessionId || null);
+        addToast({ type: "success", title: "OTP Sent", message: "A 6-digit code has been sent to your registered email/phone." });
+      }
+    } catch (error: any) {
+      addToast({ type: "error", title: "Error", message: error.message || "Failed to send OTP" });
+      setShowOtpModal(false);
+    } finally {
+      setIsSendingOtp(false);
+    }
+  };
+
+  // ✅ NEW: Initiate Withdrawal (Triggers OTP)
+  const handleInitiateWithdrawal = (e: React.FormEvent) => {
     e.preventDefault();
     const amount = parseFloat(withdrawalAmount);
     if (isNaN(amount) || amount <= 0) {
@@ -412,38 +465,70 @@ export default function DriverDashboardPage() {
       return;
     }
     if (amount > availableBalance) {
-      addToast({ type: "error", title: "Error", message: "Insufficient balance." });
+      addToast({ type: "error", title: "Error", message: "Insufficient available balance." });
       return;
     }
     if (!accountDetails.bankName) {
       addToast({ type: "error", title: "Error", message: "Please set up your account details first." });
       return;
     }
+    setOtpAction("withdrawal");
+    setShowOtpModal(true);
+    handleSendOtp();
+  };
 
-    setIsRequestingWithdrawal(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-
-    const { error } = await supabase.from("withdrawal_requests").insert({
-      user_id: user.id,
-      role: "driver",
-      amount: amount,
-      status: "pending",
-      bank_name: accountDetails.bankName,
-      account_number: accountDetails.accountNumber,
-      account_name: accountDetails.accountName,
-    });
-
-    if (error) {
-      addToast({ type: "error", title: "Error", message: error.message || "Failed to request withdrawal." });
-    } else {
-      addToast({ type: "success", title: "Success! 🎉", message: "Withdrawal request submitted. Admin will review it shortly." });
-      setShowWithdrawalModal(false);
-      setWithdrawalAmount("");
-      loadWithdrawals();
-      loadEarnings();
+  // ✅ NEW: Verify OTP and Process Withdrawal
+  const handleConfirmWithdrawal = async () => {
+    if (otp.length !== 6) {
+      addToast({ type: "error", title: "Invalid OTP", message: "Please enter a valid 6-digit OTP." });
+      return;
     }
-    setIsRequestingWithdrawal(false);
+    setIsVerifyingOtp(true);
+    
+    try {
+      const result = await verifyOtp(otp, otpSessionId, "withdrawal");
+      
+      if (result.error) {
+        addToast({ type: "error", title: "Verification Failed", message: result.error });
+        setIsVerifyingOtp(false);
+        return;
+      }
+
+      // OTP verified - proceed with withdrawal
+      setShowOtpModal(false);
+      setOtp("");
+      setOtpSessionId(null);
+      
+      setIsRequestingWithdrawal(true);
+      const amount = parseFloat(withdrawalAmount);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { setIsRequestingWithdrawal(false); return; }
+
+      const { error } = await supabase.from("withdrawal_requests").insert({
+        user_id: user.id,
+        role: "driver",
+        amount: amount,
+        status: "pending",
+        bank_name: accountDetails.bankName,
+        account_number: accountDetails.accountNumber,
+        account_name: accountDetails.accountName,
+      });
+
+      if (error) {
+        addToast({ type: "error", title: "Error", message: error.message || "Failed to request withdrawal." });
+      } else {
+        addToast({ type: "success", title: "Success! 🎉", message: "Withdrawal request submitted. Admin will process it within 30 minutes." });
+        setShowWithdrawalModal(false);
+        setWithdrawalAmount("");
+        loadWithdrawals();
+        loadEarnings();
+      }
+      setIsRequestingWithdrawal(false);
+    } catch (error: any) {
+      addToast({ type: "error", title: "Error", message: error.message || "OTP verification failed" });
+    } finally {
+      setIsVerifyingOtp(false);
+    }
   };
 
   const handleCreateDispute = async (e: React.FormEvent) => {
@@ -700,7 +785,6 @@ export default function DriverDashboardPage() {
                       <div className="flex-1 min-w-0">
                         <p className="text-xs text-muted-foreground mb-1">Drop-off</p>
                         <p className="text-sm font-medium truncate">{job.delivery_location}</p>
-                        {/* ✅ ADDED: Exact Delivery Address for Available Jobs */}
                         {job.delivery_address && (
                           <p className="text-xs text-orange-600 dark:text-orange-400 mt-1 font-medium truncate flex items-center gap-1">
                             <MapPin className="w-3 h-3" /> {job.delivery_address}
@@ -799,7 +883,6 @@ export default function DriverDashboardPage() {
                             <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider mb-0.5">Dropoff Location</p>
                             <p className="text-sm font-semibold text-foreground">{activeDelivery.delivery_location}</p>
                             
-                            {/* ✅ CRITICAL FIX: Prominently display the exact delivery address */}
                             {activeDelivery.delivery_address && (
                               <div className="mt-2 p-3 bg-orange-500/10 border border-orange-500/20 rounded-lg">
                                 <p className="text-xs font-bold text-orange-600 dark:text-orange-400 mb-1 flex items-center gap-1.5">
@@ -850,7 +933,6 @@ export default function DriverDashboardPage() {
                         <div>
                           <p className="font-bold">{order.material_type} - {order.tonnage} Tons</p>
                           <p className="text-sm text-muted-foreground">{order.delivery_location}</p>
-                          {/* ✅ ADDED: Exact address for completed deliveries too */}
                           {order.delivery_address && (
                             <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
                               <MapPin className="w-3 h-3" /> {order.delivery_address}
@@ -914,8 +996,20 @@ export default function DriverDashboardPage() {
                     </button>
                   </div>
                   <div className="space-y-3 mb-6">
+                    {/* ✅ NEW: Held Balance Card */}
+                    <div className="p-4 bg-yellow-500/10 rounded-xl flex justify-between items-center">
+                      <div>
+                        <span className="text-sm text-muted-foreground block">Held (Pending Delivery)</span>
+                        <span className="text-xs text-muted-foreground">Released on confirmation</span>
+                      </div>
+                      <span className="text-2xl font-bold text-yellow-500">{formatNaira(heldBalance)}</span>
+                    </div>
+                    {/* ✅ Available Balance Card */}
                     <div className="p-4 bg-green-500/10 rounded-xl flex justify-between items-center">
-                      <span className="text-sm text-muted-foreground">Available Balance</span>
+                      <div>
+                        <span className="text-sm text-muted-foreground block">Available Balance</span>
+                        <span className="text-xs text-muted-foreground">Ready for withdrawal</span>
+                      </div>
                       <span className="text-2xl font-bold text-green-500">{formatNaira(availableBalance)}</span>
                     </div>
                     <div className="p-4 bg-blue-500/10 rounded-xl flex justify-between items-center">
@@ -925,6 +1019,17 @@ export default function DriverDashboardPage() {
                       </span>
                     </div>
                   </div>
+                </div>
+              </div>
+
+              {/* ✅ NEW: 30-Minute Manual Payout Notice */}
+              <div className="p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-semibold text-yellow-700 dark:text-yellow-300">Manual Payout Notice</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Withdrawals are processed manually by our admin team via direct bank transfer. Please allow a <strong>minimum of 30 minutes</strong> for the funds to reflect in your account after approval. You can only withdraw funds that have been released after delivery confirmation.
+                  </p>
                 </div>
               </div>
 
@@ -1292,7 +1397,7 @@ export default function DriverDashboardPage() {
         </AnimatePresence>
       </motion.div>
 
-      {/* ✅ ADDED: Live Tracking Modal */}
+      {/* Live Tracking Modal */}
       <AnimatePresence>
         {showTrackingModal && activeDelivery && (
           <>
@@ -1412,33 +1517,194 @@ export default function DriverDashboardPage() {
         )}
       </AnimatePresence>
 
-      {/* Withdrawal Request Modal */}
+      {/* ✅ UPDATED: Withdrawal Request Modal with 30-Minute Warning + OTP */}
       <AnimatePresence>
         {showWithdrawalModal && (
           <>
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => !isRequestingWithdrawal && setShowWithdrawalModal(false)} className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50" />
-            <motion.div initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }} className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
+            <motion.div 
+              initial={{ opacity: 0 }} 
+              animate={{ opacity: 1 }} 
+              exit={{ opacity: 0 }}
+              onClick={() => !isRequestingWithdrawal && setShowWithdrawalModal(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none"
+            >
               <div className="glass rounded-2xl max-w-md w-full p-6 pointer-events-auto shadow-2xl">
                 <div className="flex items-center justify-between mb-6">
-                  <h3 className="text-xl font-bold flex items-center gap-2"><Wallet className="w-6 h-6 text-green-500" /> Request Withdrawal</h3>
-                  <button onClick={() => setShowWithdrawalModal(false)} disabled={isRequestingWithdrawal} className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer"><X className="w-5 h-5" /></button>
+                  <h3 className="text-xl font-bold flex items-center gap-2">
+                    <Wallet className="w-6 h-6 text-green-500" /> Request Withdrawal
+                  </h3>
+                  <button 
+                    onClick={() => setShowWithdrawalModal(false)}
+                    disabled={isRequestingWithdrawal}
+                    className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
+
+                {/* ✅ NEW: 30-Minute Warning */}
+                <div className="p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl mb-4 flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-yellow-700 dark:text-yellow-300">Manual Payout Notice</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Please allow a <strong>minimum of 30 minutes</strong> for the funds to reflect in your bank account. Withdrawals are processed manually by our admin team.
+                    </p>
+                  </div>
+                </div>
+
                 <div className="p-4 bg-green-500/10 rounded-xl mb-6">
                   <p className="text-sm text-muted-foreground">Available Balance</p>
                   <p className="text-2xl font-bold text-green-500">{formatNaira(availableBalance)}</p>
                 </div>
-                <form onSubmit={handleRequestWithdrawal} className="space-y-4">
+
+                <form onSubmit={handleInitiateWithdrawal} className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium mb-1.5">Withdrawal Amount (₦) <span className="text-red-500">*</span></label>
-                    <input type="number" value={withdrawalAmount} onChange={(e) => setWithdrawalAmount(e.target.value)} className="w-full px-4 py-3 bg-muted/50 rounded-xl outline-none focus:ring-2 focus:ring-green-500/20 transition-all text-lg font-bold" placeholder="0.00" required disabled={isRequestingWithdrawal} />
+                    <input
+                      type="number"
+                      value={withdrawalAmount}
+                      onChange={(e) => setWithdrawalAmount(e.target.value)}
+                      className="w-full px-4 py-3 bg-muted/50 rounded-xl outline-none focus:ring-2 focus:ring-green-500/20 text-lg font-bold"
+                      placeholder="0.00"
+                      required
+                      disabled={isRequestingWithdrawal}
+                    />
                   </div>
+
+                  <div className="p-4 bg-muted/30 rounded-xl text-sm text-muted-foreground">
+                    <p className="font-semibold text-foreground mb-2">Funds will be sent to:</p>
+                    <p>{accountDetails.bankName || "No bank account set"}</p>
+                    <p>{accountDetails.accountNumber || "****"}</p>
+                    <p>{accountDetails.accountName || "****"}</p>
+                    {!accountDetails.bankName && (
+                      <button 
+                        type="button"
+                        onClick={() => { setShowWithdrawalModal(false); handleTabChange("earnings"); }}
+                        className="mt-2 text-orange-500 hover:underline font-medium"
+                      >
+                        Update Account Details
+                      </button>
+                    )}
+                  </div>
+
                   <div className="flex gap-3 pt-2">
-                    <button type="button" onClick={() => setShowWithdrawalModal(false)} disabled={isRequestingWithdrawal} className="flex-1 py-3 rounded-xl font-medium hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer">Cancel</button>
-                    <button type="submit" disabled={isRequestingWithdrawal || !accountDetails.bankName} className="flex-1 py-3 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer">
-                      {isRequestingWithdrawal ? (<><Loader2 className="w-4 h-4 animate-spin" /> Processing...</>) : (<><CheckCircle className="w-4 h-4" /> Submit Request</>)}
+                    <button 
+                      type="button"
+                      onClick={() => setShowWithdrawalModal(false)}
+                      disabled={isRequestingWithdrawal}
+                      className="flex-1 py-3 rounded-xl font-medium hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button 
+                      type="submit"
+                      disabled={isRequestingWithdrawal || !accountDetails.bankName}
+                      className="flex-1 py-3 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4" /> Verify OTP & Submit
                     </button>
                   </div>
                 </form>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* ✅ NEW: OTP Verification Modal */}
+      <AnimatePresence>
+        {showOtpModal && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }} 
+              animate={{ opacity: 1 }} 
+              exit={{ opacity: 0 }}
+              onClick={() => !isVerifyingOtp && setShowOtpModal(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[60]"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="fixed inset-0 z-[60] flex items-center justify-center p-4 pointer-events-none"
+            >
+              <div className="glass rounded-2xl max-w-md w-full p-6 pointer-events-auto shadow-2xl border border-orange-500/30">
+                <div className="flex items-center justify-between mb-6">
+                  <h3 className="text-xl font-bold flex items-center gap-2">
+                    <KeyRound className="w-6 h-6 text-orange-500" /> Security Verification
+                  </h3>
+                  <button 
+                    onClick={() => setShowOtpModal(false)}
+                    disabled={isVerifyingOtp}
+                    className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="p-4 bg-orange-500/10 rounded-xl mb-6 flex items-start gap-3">
+                  <AlertCircle className="w-5 h-5 text-orange-500 flex-shrink-0 mt-0.5" />
+                  <p className="text-sm text-muted-foreground">
+                    {otpAction === "withdrawal" 
+                      ? "For your security, please enter the 6-digit OTP to authorize this withdrawal request." 
+                      : "For your security, please enter the 6-digit OTP to update your bank account details."}
+                  </p>
+                </div>
+
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium mb-1.5">Enter OTP <span className="text-red-500">*</span></label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={otp}
+                        onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        className="flex-1 px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 text-center tracking-widest font-mono text-xl font-bold"
+                        placeholder="000000"
+                        maxLength={6}
+                        autoFocus
+                        disabled={isVerifyingOtp}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSendOtp}
+                        disabled={isSendingOtp || isVerifyingOtp}
+                        className="px-4 py-3 bg-muted hover:bg-muted/80 border border-border rounded-xl text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {isSendingOtp ? <Loader2 className="w-4 h-4 animate-spin" /> : "Resend"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-3 pt-2">
+                    <button 
+                      type="button"
+                      onClick={() => setShowOtpModal(false)}
+                      disabled={isVerifyingOtp}
+                      className="flex-1 py-3 rounded-xl font-medium hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button 
+                      onClick={otpAction === "withdrawal" ? handleConfirmWithdrawal : handleConfirmWithdrawal}
+                      disabled={isVerifyingOtp || otp.length !== 6}
+                      className="flex-1 py-3 bg-orange-500 text-white rounded-xl font-bold hover:bg-orange-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {isVerifyingOtp ? (
+                        <><Loader2 className="w-4 h-4 animate-spin" /> Verifying...</>
+                      ) : (
+                        <><CheckCircle className="w-4 h-4" /> Verify & Proceed</>
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
             </motion.div>
           </>

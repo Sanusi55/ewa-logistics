@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
-import { Search, User, Truck, Building2, Shield, Ban, CheckCircle, UserX, UserCheck, Trash2, Loader2 } from "lucide-react";
+import { Search, User, Truck, Building2, Shield, Ban, CheckCircle, UserX, UserCheck, Trash2, Loader2, Layers, Wrench } from "lucide-react";
 import { getAdminUsers, suspendUser, unsuspendUser, changeUserRole, deleteUser } from "@/app/actions/admin";
 import { useToast } from "@/components/providers/toast-provider";
 
@@ -22,7 +22,6 @@ export default function AdminUsersPage() {
     const result = await getAdminUsers(userFilter, userSearch);
     
     if (result.data) {
-      console.log("✅ Fetched users from DB:", result.data); // Debug log to verify data
       setUsers(result.data);
     } else if (result.error) {
       addToast({ type: "error", title: "Error", message: result.error });
@@ -34,29 +33,19 @@ export default function AdminUsersPage() {
   const handleSuspend = async (user: any) => {
     const reason = prompt(`Why are you suspending ${user.full_name || user.email}?`);
     
-    // 1. If user clicks "Cancel", reason is null. We just exit silently.
-    if (reason === null) {
-      return; 
-    }
-    
-    // 2. If user clicks "OK" but leaves it blank, reason is "". We show an error.
+    if (reason === null) return; 
     if (!reason.trim()) {
       addToast({ type: "error", title: "Error", message: "Suspension reason cannot be empty." });
       return;
     }
 
-    // 3. Attempt to suspend
     const result = await suspendUser(user.id, reason.trim());
     
     if (result.success) {
       addToast({ type: "success", title: "User Suspended", message: `${user.full_name || user.email} has been suspended.` });
-      fetchUsers(); // Refresh the table
+      fetchUsers();
     } else {
-      addToast({ 
-        type: "error", 
-        title: "Suspend Failed", 
-        message: result.error || "Could not suspend user. Please check Supabase 'profiles' table." 
-      });
+      addToast({ type: "error", title: "Suspend Failed", message: result.error || "Could not suspend user." });
     }
   };
 
@@ -104,10 +93,18 @@ export default function AdminUsersPage() {
           />
         </div>
         <div className="flex gap-2 flex-wrap">
-          {["all", "customer", "driver", "supplier", "admin"].map((filter) => (
-            <button key={filter} onClick={() => setUserFilter(filter)}
-              className={`px-3 py-2 rounded-lg text-xs font-medium capitalize transition-all ${userFilter === filter ? "bg-gradient-to-r from-red-500 to-orange-500 text-white" : "bg-slate-700 hover:bg-slate-600 text-slate-300"}`}
-            >{filter}</button>
+          {["all", "customer", "driver", "supplier", "fleet_company", "equipment_owner", "admin"].map((filter) => (
+            <button 
+              key={filter} 
+              onClick={() => setUserFilter(filter)}
+              className={`px-3 py-2 rounded-lg text-xs font-medium transition-all ${
+                userFilter === filter 
+                  ? "bg-gradient-to-r from-red-500 to-orange-500 text-white" 
+                  : "bg-slate-700 hover:bg-slate-600 text-slate-300"
+              }`}
+            >
+              {filter === "fleet_company" ? "Fleet" : filter === "equipment_owner" ? "Equipment" : filter}
+            </button>
           ))}
         </div>
       </div>
@@ -129,11 +126,13 @@ export default function AdminUsersPage() {
               </thead>
               <tbody>
                 {users.map((user) => {
-                  const roleConfig: Record<string, { icon: any; color: string }> = {
-                    customer: { icon: User, color: "bg-blue-500/10 text-blue-400 border-blue-500/30" },
-                    driver: { icon: Truck, color: "bg-purple-500/10 text-purple-400 border-purple-500/30" },
-                    supplier: { icon: Building2, color: "bg-green-500/10 text-green-400 border-green-500/30" },
-                    admin: { icon: Shield, color: "bg-red-500/10 text-red-400 border-red-500/30" },
+                  const roleConfig: Record<string, { icon: any; color: string; label: string }> = {
+                    customer: { icon: User, color: "bg-blue-500/10 text-blue-400 border-blue-500/30", label: "Customer" },
+                    driver: { icon: Truck, color: "bg-purple-500/10 text-purple-400 border-purple-500/30", label: "Driver" },
+                    supplier: { icon: Building2, color: "bg-green-500/10 text-green-400 border-green-500/30", label: "Supplier" },
+                    fleet_company: { icon: Layers, color: "bg-emerald-500/10 text-emerald-400 border-emerald-500/30", label: "Fleet Company" },
+                    equipment_owner: { icon: Wrench, color: "bg-indigo-500/10 text-indigo-400 border-indigo-500/30", label: "Equipment Owner" },
+                    admin: { icon: Shield, color: "bg-red-500/10 text-red-400 border-red-500/30", label: "Admin" },
                   };
                   const role = roleConfig[user.role] || roleConfig.customer;
                   const RoleIcon = role.icon;
@@ -152,8 +151,8 @@ export default function AdminUsersPage() {
                         </div>
                       </td>
                       <td className="p-4">
-                        <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium capitalize border ${role.color}`}>
-                          <RoleIcon className="w-3 h-3" /> {user.role}
+                        <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border ${role.color}`}>
+                          <RoleIcon className="w-3 h-3" /> {role.label}
                         </span>
                       </td>
                       <td className="p-4 text-slate-300 hidden md:table-cell">{user.state || "-"}</td>
@@ -179,10 +178,16 @@ export default function AdminUsersPage() {
                               <UserX className="w-4 h-4" />
                             </button>
                           )}
-                          <select onChange={(e) => handleChangeRole(user, e.target.value)} value={user.role} className="px-2 py-1 bg-slate-700 border border-slate-600 rounded-lg text-xs text-white">
+                          <select 
+                            onChange={(e) => handleChangeRole(user, e.target.value)} 
+                            value={user.role} 
+                            className="px-2 py-1 bg-slate-700 border border-slate-600 rounded-lg text-xs text-white cursor-pointer"
+                          >
                             <option value="customer">Customer</option>
                             <option value="driver">Driver</option>
                             <option value="supplier">Supplier</option>
+                            <option value="fleet_company">Fleet Company</option>
+                            <option value="equipment_owner">Equipment Owner</option>
                             <option value="admin">Admin</option>
                           </select>
                           <button onClick={() => handleDelete(user)} className="p-1.5 hover:bg-red-500/10 text-red-400 rounded-lg transition-colors" title="Delete">

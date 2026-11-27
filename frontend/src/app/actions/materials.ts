@@ -2,9 +2,13 @@
 
 import { createClient } from "@/lib/supabase/server";
 
+// ============================================
+// 📦 PUBLIC: GET ALL APPROVED MATERIALS (Bulletproof Fetch)
+// ============================================
 export async function getMaterials() {
   const supabase = await createClient();
   
+  // Step 1: Fetch materials WITHOUT joins (prevents RLS blocking)
   const { data: materials, error } = await supabase
     .from("materials")
     .select(`
@@ -19,12 +23,7 @@ export async function getMaterials() {
       status,
       created_at,
       town,
-      lga,
-      supplier:profiles!inner (
-        id,
-        is_deleted,
-        is_suspended
-      )
+      lga
     `)
     .eq("is_active", true)
     .eq("status", "approved")
@@ -35,25 +34,50 @@ export async function getMaterials() {
     return { data: [], error: error.message };
   }
 
-  // Filter out materials from deleted or suspended suppliers
-  const activeMaterials = materials?.filter((material: any) => {
-    // Safely handle if Supabase types the relation as an array
-    const supplier = Array.isArray(material.supplier) ? material.supplier[0] : material.supplier;
-    return supplier && !supplier.is_deleted && !supplier.is_suspended;
-  }) || [];
+  if (!materials || materials.length === 0) {
+    return { data: [], error: null };
+  }
 
-  // Clean up the data by removing the nested supplier object, but KEEP supplier_id
-  const cleanData = activeMaterials.map(({ supplier, ...rest }: any) => rest);
+  // Step 2: Get unique supplier IDs
+  const supplierIds = [...new Set(materials.map(m => m.supplier_id).filter(Boolean))];
 
-  console.log(`✅ Fetched ${cleanData.length} materials from active suppliers`);
+  if (supplierIds.length === 0) {
+    return { data: [], error: null };
+  }
+
+  // Step 3: Fetch supplier profiles separately to check status
+  const { data: suppliers, error: supplierError } = await supabase
+    .from("profiles")
+    .select("id, is_deleted, is_suspended")
+    .in("id", supplierIds);
+
+  if (supplierError) {
+    console.error("❌ Error fetching suppliers:", supplierError);
+  }
+
+  // Create a Set of active supplier IDs for fast lookup
+  const activeSupplierIds = new Set(
+    suppliers
+      ?.filter(s => !s.is_deleted && !s.is_suspended)
+      .map(s => s.id) || []
+  );
+
+  // Step 4: Filter materials to only include those from active suppliers
+  const activeMaterials = materials.filter(m => activeSupplierIds.has(m.supplier_id));
+
+  console.log(`✅ Fetched ${activeMaterials.length} materials from active suppliers`);
   
-  return { data: cleanData, error: null };
+  return { data: activeMaterials, error: null };
 }
 
+// ============================================
+// 📦 PUBLIC: GET SINGLE MATERIAL BY ID (Bulletproof Fetch)
+// ============================================
 export async function getMaterialById(id: string) {
   const supabase = await createClient();
   
-  const { data, error } = await supabase
+  // Step 1: Fetch the material
+  const { data: material, error } = await supabase
     .from("materials")
     .select(`
       id,
@@ -67,12 +91,7 @@ export async function getMaterialById(id: string) {
       status,
       created_at,
       town,
-      lga,
-      supplier:profiles!inner (
-        id,
-        is_deleted,
-        is_suspended
-      )
+      lga
     `)
     .eq("id", id)
     .single();
@@ -82,17 +101,30 @@ export async function getMaterialById(id: string) {
     return { data: null, error: error.message };
   }
 
-  // Safely handle if Supabase types the relation as an array
-  const supplier = Array.isArray(data?.supplier) ? data.supplier[0] : data?.supplier;
+  if (!material || !material.supplier_id) {
+    return { data: null, error: "Material not found." };
+  }
 
-  // Check if supplier exists and is active
-  if (!supplier || supplier.is_deleted || supplier.is_suspended) {
+  // Step 2: Fetch supplier profile separately to check status
+  const { data: supplier, error: supplierError } = await supabase
+    .from("profiles")
+    .select("id, is_deleted, is_suspended")
+    .eq("id", material.supplier_id)
+    .single();
+
+  if (supplierError || !supplier) {
+    console.log("🚫 Material blocked: supplier not found");
+    return { data: null, error: "This material is no longer available." };
+  }
+
+  // Step 3: Check if supplier is active
+  if (supplier.is_deleted || supplier.is_suspended) {
     console.log("🚫 Material blocked: supplier is deleted or suspended");
     return { data: null, error: "This material is no longer available." };
   }
 
-  // Clean up the nested supplier object, but KEEP supplier_id
-  const { supplier: _, ...cleanData } = data as any;
-
-  return { data: cleanData, error: null };
+  console.log(`✅ Fetched material: ${material.name}`);
+  
+  // Return clean data (supplier_id is preserved for the frontend to fetch full details)
+  return { data: material, error: null };
 }

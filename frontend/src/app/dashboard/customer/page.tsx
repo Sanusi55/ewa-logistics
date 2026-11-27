@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { 
   Package, Truck, Clock, CheckCircle, DollarSign, 
   User, MapPin, Calendar, Loader2, AlertCircle, Star, Plus, KeyRound,
-  AlertTriangle, X, Navigation, Building2, Copy
+  AlertTriangle, X, Navigation, Building2, Copy, Check
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import Link from "next/link";
@@ -24,14 +24,15 @@ export default function CustomerDashboardPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [orders, setOrders] = useState<any[]>([]);
   const [acceptingBidId, setAcceptingBidId] = useState<string | null>(null);
+  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null); // ✅ NEW: For copying delivery code
 
-  // ✅ Payment Modal State
+  // Payment Modal State
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedOrderForPayment, setSelectedOrderForPayment] = useState<any>(null);
   const [paymentProof, setPaymentProof] = useState<File | null>(null);
   const [isConfirmingPayment, setIsConfirmingPayment] = useState(false);
 
-  // ✅ Dispute State
+  // Dispute State
   const [showDisputeModal, setShowDisputeModal] = useState(false);
   const [disputeOrderId, setDisputeOrderId] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
@@ -153,13 +154,13 @@ export default function CustomerDashboardPage() {
 
   const getStatusLabel = (status: string) => {
     const labels: Record<string, string> = {
-      pending_supplier_acceptance: "Pending Supplier Acceptance",
-      pending_delivery_payment: "Pending Delivery Payment",
-      driver_searching: "Finding Best Driver",
-      no_driver_available: "No Driver Available",
+      pending_supplier_acceptance: "Pending Supplier",
+      pending_delivery_payment: "Pay Delivery Fee",
+      driver_searching: "Finding Driver",
+      no_driver_available: "No Driver",
       driver_assigned: "Driver Assigned",
-      supplier_driver_assigned: "Supplier Driver Assigned",
-      loading: "Loading Material",
+      supplier_driver_assigned: "Supplier Driver",
+      loading: "Loading",
       in_transit: "In Transit",
       delivered: "Delivered",
       completed: "Completed",
@@ -241,7 +242,6 @@ export default function CustomerDashboardPage() {
                         )}
                       </div>
                       
-                      {/* ✅ UPDATED: Added Exact Delivery Address Display */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-muted-foreground">
                         <div className="flex items-center gap-2">
                           <Package className="w-4 h-4 text-orange-500" />
@@ -314,13 +314,14 @@ export default function CustomerDashboardPage() {
                                 initial={{ opacity: 0, x: -10 }}
                                 animate={{ opacity: 1, x: 0 }}
                                 className={`p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-all ${
-                                  isMatchingOffer ? "bg-green-500/10" : "bg-muted/20"
+                                  isMatchingOffer ? "bg-green-500/10 border border-green-500/30" : "bg-muted/20"
                                 }`}
                               >
                                 <div className="flex-1">
                                   <div className="flex items-center gap-2 mb-1">
                                     <User className="w-4 h-4 text-orange-500" />
                                     <span className="font-semibold text-sm">Verified Driver</span>
+                                    {isMatchingOffer && <span className="text-xs px-2 py-0.5 rounded-full bg-green-500 text-white font-bold">MATCHES YOUR OFFER</span>}
                                     {bid.estimated_arrival_minutes && (
                                       <span className="text-xs px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 flex items-center gap-1">
                                         <Clock className="w-3 h-3" /> ~{bid.estimated_arrival_minutes} mins
@@ -395,7 +396,7 @@ export default function CustomerDashboardPage() {
                     </div>
                   )}
 
-                  {/* ✅ ASSIGNED DRIVER SECTION (UPDATED WITH TRACKING BUTTON) */}
+                  {/* ASSIGNED DRIVER SECTION */}
                   {(order.status === "driver_assigned" || order.status === "supplier_driver_assigned" || order.status === "loading" || order.status === "in_transit") && order.driver_name && (
                     <div className="mt-6 pt-6 border-t border-border">
                       <div className="flex items-center gap-2 mb-4">
@@ -426,7 +427,6 @@ export default function CustomerDashboardPage() {
                         </div>
                       </div>
                       
-                      {/* ✅ NEW: Track Live Location Button */}
                       <div className="mt-4">
                         <Link href={`/dashboard/tracking?id=${order.id}`}>
                           <MagneticButton className="w-full py-3 bg-blue-500 text-white rounded-xl font-bold hover:bg-blue-600 transition-colors shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2">
@@ -435,13 +435,28 @@ export default function CustomerDashboardPage() {
                         </Link>
                       </div>
                       
+                      {/* ✅ UPDATED: Delivery Code with Copy Button */}
                       {(order.status === "in_transit" || order.status === "loading" || order.status === "driver_assigned" || order.status === "supplier_driver_assigned") && order.delivery_code && (
-                        <div className="mt-6 p-5 bg-orange-500/5 border border-orange-500/20 rounded-xl flex items-start gap-4">
+                        <div className="mt-6 p-5 bg-orange-500/5 border border-orange-500/20 rounded-xl flex flex-col sm:flex-row items-start sm:items-center gap-4">
                           <div className="p-3 bg-orange-500 rounded-full flex-shrink-0"><KeyRound className="w-6 h-6 text-white" /></div>
                           <div className="flex-1">
                             <p className="font-bold text-orange-700 dark:text-orange-400 text-base mb-1">Your Secure Delivery Code</p>
-                            <p className="text-3xl font-black text-orange-600 dark:text-orange-400 font-mono tracking-widest mt-2 select-all">{order.delivery_code}</p>
-                            <p className="text-sm text-muted-foreground mt-2">Share this 4-digit code with the driver <strong>only when they arrive</strong> to confirm delivery and release the escrow payment.</p>
+                            <div className="flex items-center gap-3 mt-2">
+                              <p className="text-3xl font-black text-orange-600 dark:text-orange-400 font-mono tracking-widest select-all">{order.delivery_code}</p>
+                              <button 
+                                onClick={() => {
+                                  navigator.clipboard.writeText(order.delivery_code);
+                                  setCopiedCodeId(order.id);
+                                  setTimeout(() => setCopiedCodeId(null), 2000);
+                                  addToast({ type: "success", title: "Copied!", message: "Delivery code copied to clipboard." });
+                                }}
+                                className="p-2 bg-orange-500/10 hover:bg-orange-500/20 rounded-lg transition-colors text-orange-600 cursor-pointer"
+                                title="Copy code"
+                              >
+                                {copiedCodeId === order.id ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                              </button>
+                            </div>
+                            <p className="text-sm text-muted-foreground mt-2">Share this 4-digit code with the driver <strong>only when they arrive</strong> to confirm delivery.</p>
                           </div>
                         </div>
                       )}
@@ -465,7 +480,7 @@ export default function CustomerDashboardPage() {
         )}
       </div>
 
-      {/* ✅ EXISTING: Delivery Payment Modal */}
+      {/* Delivery Payment Modal */}
       <AnimatePresence>
         {showPaymentModal && selectedOrderForPayment && (
           <>
@@ -494,7 +509,6 @@ export default function CustomerDashboardPage() {
                     <p className="text-2xl font-bold text-orange-500">{formatNaira(selectedOrderForPayment.delivery_fee)}</p>
                   </div>
 
-                  {/* ✅ UPDATED: Direct Bank Account Details */}
                   <div className="p-4 bg-muted/30 rounded-xl text-sm border border-border">
                     <p className="font-semibold text-foreground mb-3 flex items-center gap-2">
                       <Building2 className="w-4 h-4 text-orange-500" /> Transfer to this account:
@@ -515,7 +529,7 @@ export default function CustomerDashboardPage() {
                     </div>
                     <p className="text-xs text-yellow-600 dark:text-yellow-400 mt-4 flex items-start gap-1.5 bg-yellow-500/10 p-2 rounded-lg">
                       <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" /> 
-                      Please include your Order ID (<span className="font-mono font-bold">{selectedOrderForPayment.id.slice(0, 8).toUpperCase()}</span>) as the payment reference/narration.
+                      Please include your Order ID (<span className="font-mono font-bold">{selectedOrderForPayment.id.slice(0, 8).toUpperCase()}</span>) as the payment reference.
                     </p>
                   </div>
 
@@ -535,6 +549,14 @@ export default function CustomerDashboardPage() {
                         <div className="text-center"><p className="text-sm font-medium">Click to upload receipt</p></div>
                       )}
                     </label>
+                  </div>
+
+                  {/* ✅ NEW: Reassurance Note */}
+                  <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
+                    <p className="text-xs text-blue-700 dark:text-blue-300">
+                      After clicking "I Have Paid", our admin team will verify your transfer within <strong>30 minutes</strong> and officially assign the driver.
+                    </p>
                   </div>
                 </div>
 
@@ -564,7 +586,7 @@ export default function CustomerDashboardPage() {
         )}
       </AnimatePresence>
 
-      {/* Dispute Modal (Existing) */}
+      {/* Dispute Modal */}
       <AnimatePresence>
         {showDisputeModal && disputeOrderId && (
           <>

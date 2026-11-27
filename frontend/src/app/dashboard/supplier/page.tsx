@@ -14,7 +14,8 @@ import { createClient } from "@/lib/supabase/client";
 import { getUserOrders, supplierAcceptOrder, uploadSupplierEvidence, supplierUseOwnDriver } from "@/app/actions/orders";
 import { createDispute } from "@/app/actions/disputes";
 import { logout } from "@/app/actions/auth";
-import { generateTrackingLink } from "@/app/actions/tracking";
+import { generateTrackingLink, updateTrackingShareMethod } from "@/app/actions/tracking";
+import { sendOtp, verifyOtp } from "@/app/actions/otp"; // ✅ NEW: Real OTP backend
 import { useToast } from "@/components/providers/toast-provider";
 import MagneticButton from "@/components/magnetic-button";
 import { SkeletonTable } from "@/components/ui/skeleton";
@@ -79,11 +80,20 @@ export default function SupplierDashboardPage() {
   const [isRequestingWithdrawal, setIsRequestingWithdrawal] = useState(false);
   const [withdrawals, setWithdrawals] = useState<any[]>([]);
   const [availableBalance, setAvailableBalance] = useState(0);
+  const [heldBalance, setHeldBalance] = useState(0);
 
   const [showDisputeModal, setShowDisputeModal] = useState(false);
   const [disputeOrderId, setDisputeOrderId] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
   const [isSubmittingDispute, setIsSubmittingDispute] = useState(false);
+
+  // ✅ OTP Security States
+  const [showOtpModal, setShowOtpModal] = useState(false);
+  const [otpAction, setOtpAction] = useState<"withdrawal" | "update_bank" | null>(null);
+  const [otp, setOtp] = useState("");
+  const [isSendingOtp, setIsSendingOtp] = useState(false);
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+  const [otpSessionId, setOtpSessionId] = useState<string | null>(null); // ✅ Track OTP session
 
   const nigerianBanks = [
     "Access Bank", "Citibank", "Ecobank", "Fidelity Bank", "First Bank",
@@ -180,14 +190,12 @@ export default function SupplierDashboardPage() {
     if (data) setWithdrawals(data);
   };
 
-  // ✅ UPDATED: Added detailed console logging to debug earnings
   const loadEarnings = async () => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
 
     console.log("🔍 Loading earnings for user:", user.id);
     
-    // Fetch both amount and status to debug
     const { data, error } = await supabase
       .from("supplier_earnings")
       .select("amount, status")
@@ -202,58 +210,39 @@ export default function SupplierDashboardPage() {
           .filter((item: any) => item.status === "available")
           .reduce((sum: number, item: any) => sum + (item.amount || 0), 0);
         
-        console.log("✅ Calculated available balance:", availableTotal);
+        const heldTotal = data
+          .filter((item: any) => item.status === "held" || item.status === "pending")
+          .reduce((sum: number, item: any) => sum + (item.amount || 0), 0);
+        
+        console.log("✅ Calculated available balance:", availableTotal, "held:", heldTotal);
         setAvailableBalance(availableTotal);
+        setHeldBalance(heldTotal);
       }
     }
   };
 
-  const handleSaveAccountDetails = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSavingAccount(true);
+  // ✅ FIXED: Real OTP Sending Logic
+  const handleSendOtp = async () => {
+    setIsSendingOtp(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const { error: bankError } = await supabase
-        .from("supplier_profiles")
-        .upsert({
-          user_id: user.id,
-          bank_name: accountDetails.bankName,
-          account_number: accountDetails.accountNumber,
-          account_name: accountDetails.accountName,
-          updated_at: new Date().toISOString(),
-        });
-
-      if (bankError) throw bankError;
-
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .update({
-          warehouse_address: warehouseAddress,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", user.id);
-
-      if (profileError) throw profileError;
-
-      addToast({ 
-        type: "success", 
-        title: "Details Saved! ✅", 
-        message: "Your account and warehouse details have been updated successfully." 
-      });
+      const result = await sendOtp(otpAction || "withdrawal");
+      if (result.error) {
+        addToast({ type: "error", title: "OTP Failed", message: result.error });
+        setShowOtpModal(false);
+      } else {
+        setOtpSessionId(result.sessionId || null);
+        addToast({ type: "success", title: "OTP Sent", message: "A 6-digit code has been sent to your registered email/phone." });
+      }
     } catch (error: any) {
-      addToast({ 
-        type: "error", 
-        title: "Error", 
-        message: error.message || "Failed to save details" 
-      });
+      addToast({ type: "error", title: "Error", message: error.message || "Failed to send OTP" });
+      setShowOtpModal(false);
     } finally {
-      setIsSavingAccount(false);
+      setIsSendingOtp(false);
     }
   };
 
-  const handleRequestWithdrawal = async (e: React.FormEvent) => {
+  // ✅ FIXED: Initiate Withdrawal (Triggers OTP)
+  const handleInitiateWithdrawal = (e: React.FormEvent) => {
     e.preventDefault();
     const amount = parseFloat(withdrawalAmount);
     if (isNaN(amount) || amount <= 0) {
@@ -261,38 +250,148 @@ export default function SupplierDashboardPage() {
       return;
     }
     if (amount > availableBalance) {
-      addToast({ type: "error", title: "Error", message: "Insufficient balance." });
+      addToast({ type: "error", title: "Error", message: "Insufficient available balance." });
       return;
     }
     if (!accountDetails.bankName) {
       addToast({ type: "error", title: "Error", message: "Please set up your account details first." });
       return;
     }
+    setOtpAction("withdrawal");
+    setShowOtpModal(true);
+    handleSendOtp();
+  };
 
-    setIsRequestingWithdrawal(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-
-    const { error } = await supabase.from("withdrawal_requests").insert({
-      user_id: user.id,
-      role: "supplier",
-      amount: amount,
-      status: "pending",
-      bank_name: accountDetails.bankName,
-      account_number: accountDetails.accountNumber,
-      account_name: accountDetails.accountName,
-    });
-
-    if (error) {
-      addToast({ type: "error", title: "Error", message: error.message || "Failed to request withdrawal." });
-    } else {
-      addToast({ type: "success", title: "Success! 🎉", message: "Withdrawal request submitted. Admin will review it shortly." });
-      setShowWithdrawalModal(false);
-      setWithdrawalAmount("");
-      loadWithdrawals();
-      loadEarnings();
+  // ✅ FIXED: Verify OTP and Process Withdrawal
+  const handleConfirmWithdrawal = async () => {
+    if (otp.length !== 6) {
+      addToast({ type: "error", title: "Invalid OTP", message: "Please enter a valid 6-digit OTP." });
+      return;
     }
-    setIsRequestingWithdrawal(false);
+    setIsVerifyingOtp(true);
+    
+    try {
+      const result = await verifyOtp(otp, otpSessionId, "withdrawal");
+      
+      if (result.error) {
+        addToast({ type: "error", title: "Verification Failed", message: result.error });
+        setIsVerifyingOtp(false);
+        return;
+      }
+
+      // OTP verified - proceed with withdrawal
+      setShowOtpModal(false);
+      setOtp("");
+      setOtpSessionId(null);
+      
+      setIsRequestingWithdrawal(true);
+      const amount = parseFloat(withdrawalAmount);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { setIsRequestingWithdrawal(false); return; }
+
+      const { error } = await supabase.from("withdrawal_requests").insert({
+        user_id: user.id,
+        role: "supplier",
+        amount: amount,
+        status: "pending",
+        bank_name: accountDetails.bankName,
+        account_number: accountDetails.accountNumber,
+        account_name: accountDetails.accountName,
+      });
+
+      if (error) {
+        addToast({ type: "error", title: "Error", message: error.message || "Failed to request withdrawal." });
+      } else {
+        addToast({ type: "success", title: "Success! 🎉", message: "Withdrawal request submitted. Admin will process it within 30 minutes." });
+        setShowWithdrawalModal(false);
+        setWithdrawalAmount("");
+        loadWithdrawals();
+        loadEarnings();
+      }
+      setIsRequestingWithdrawal(false);
+    } catch (error: any) {
+      addToast({ type: "error", title: "Error", message: error.message || "OTP verification failed" });
+    } finally {
+      setIsVerifyingOtp(false);
+    }
+  };
+
+  // ✅ FIXED: Initiate Bank Update (Triggers OTP)
+  const handleInitiateBankUpdate = (e: React.FormEvent) => {
+    e.preventDefault();
+    setOtpAction("update_bank");
+    setShowOtpModal(true);
+    handleSendOtp();
+  };
+
+  // ✅ FIXED: Verify OTP and Save Bank Details
+  const handleConfirmBankUpdate = async () => {
+    if (otp.length !== 6) {
+      addToast({ type: "error", title: "Invalid OTP", message: "Please enter a valid 6-digit OTP." });
+      return;
+    }
+    setIsVerifyingOtp(true);
+    
+    try {
+      const result = await verifyOtp(otp, otpSessionId, "update_bank");
+      
+      if (result.error) {
+        addToast({ type: "error", title: "Verification Failed", message: result.error });
+        setIsVerifyingOtp(false);
+        return;
+      }
+
+      // OTP verified - proceed with bank update
+      setShowOtpModal(false);
+      setOtp("");
+      setOtpSessionId(null);
+      
+      setIsSavingAccount(true);
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+
+        const { error: bankError } = await supabase
+          .from("supplier_profiles")
+          .upsert({
+            user_id: user.id,
+            bank_name: accountDetails.bankName,
+            account_number: accountDetails.accountNumber,
+            account_name: accountDetails.accountName,
+            updated_at: new Date().toISOString(),
+          });
+
+        if (bankError) throw bankError;
+
+        const { error: profileError } = await supabase
+          .from("profiles")
+          .update({
+            warehouse_address: warehouseAddress,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", user.id);
+
+        if (profileError) throw profileError;
+
+        addToast({ 
+          type: "success", 
+          title: "Details Saved! ✅", 
+          message: "Your account and warehouse details have been updated successfully." 
+        });
+      } catch (error: any) {
+        addToast({ 
+          type: "error", 
+          title: "Error", 
+          message: error.message || "Failed to save details" 
+        });
+      } finally {
+        setIsSavingAccount(false);
+      }
+    } catch (error: any) {
+      addToast({ type: "error", title: "Error", message: error.message || "OTP verification failed" });
+    } finally {
+      setIsVerifyingOtp(false);
+    }
   };
 
   const handleCreateDispute = async (e: React.FormEvent) => {
@@ -547,6 +646,17 @@ export default function SupplierDashboardPage() {
     return labels[status] || status.replace(/_/g, " ");
   };
 
+  // ✅ FIXED: Order status steps for tracking modal
+  const orderStatusSteps = [
+    { status: "pending_supplier_acceptance", label: "Order Created", icon: Package },
+    { status: "driver_searching", label: "Searching Driver", icon: Search },
+    { status: "driver_assigned", label: "Driver Assigned", icon: CheckCircle },
+    { status: "loading", label: "Loading Material", icon: Truck },
+    { status: "in_transit", label: "In Transit", icon: Navigation },
+    { status: "delivered", label: "Delivered", icon: CheckCircle },
+    { status: "completed", label: "Completed", icon: CheckCircle },
+  ];
+
   const formatNaira = (amount: number) => {
     return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(amount || 0);
   };
@@ -629,11 +739,13 @@ export default function SupplierDashboardPage() {
 
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 }} className="glass p-5 rounded-xl">
             <div className="flex items-center justify-between mb-3">
-              <p className="text-sm text-muted-foreground font-medium">Revenue</p>
+              <p className="text-sm text-muted-foreground font-medium">Total Earnings</p>
               <div className="p-2 rounded-lg bg-green-500/10"><DollarSign className="w-5 h-5 text-green-500" /></div>
             </div>
-            <p className="text-2xl font-bold text-green-500">{formatNaira(stats.revenue)}</p>
-            <p className="text-xs text-muted-foreground mt-1">Available for withdrawal</p>
+            <p className="text-2xl font-bold text-green-500">{formatNaira(availableBalance + heldBalance)}</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              <span className="text-yellow-500 font-medium">Held: {formatNaira(heldBalance)}</span> • <span className="text-green-500 font-medium">Available: {formatNaira(availableBalance)}</span>
+            </p>
           </motion.div>
         </div>
 
@@ -890,21 +1002,37 @@ export default function SupplierDashboardPage() {
                 </button>
               </div>
 
-              <div className="grid md:grid-cols-3 gap-4 mb-8">
+              <div className="grid md:grid-cols-4 gap-4 mb-8">
+                <div className="p-5 bg-yellow-500/10 rounded-xl">
+                  <p className="text-sm text-muted-foreground mb-1">Held (Pending Delivery)</p>
+                  <p className="text-2xl md:text-3xl font-bold text-yellow-500">{formatNaira(heldBalance)}</p>
+                  <p className="text-xs text-muted-foreground mt-1">Released on confirmation</p>
+                </div>
                 <div className="p-5 bg-green-500/10 rounded-xl">
                   <p className="text-sm text-muted-foreground mb-1">Available Balance</p>
-                  <p className="text-3xl font-bold text-green-500">{formatNaira(availableBalance)}</p>
+                  <p className="text-2xl md:text-3xl font-bold text-green-500">{formatNaira(availableBalance)}</p>
+                  <p className="text-xs text-muted-foreground mt-1">Ready for withdrawal</p>
                 </div>
                 <div className="p-5 bg-blue-500/10 rounded-xl">
                   <p className="text-sm text-muted-foreground mb-1">Pending Withdrawals</p>
-                  <p className="text-3xl font-bold text-blue-500">
+                  <p className="text-2xl md:text-3xl font-bold text-blue-500">
                     {formatNaira(withdrawals.filter(w => w.status === "pending").reduce((sum: number, w: any) => sum + (w.amount || 0), 0))}
                   </p>
                 </div>
                 <div className="p-5 bg-purple-500/10 rounded-xl">
                   <p className="text-sm text-muted-foreground mb-1">Total Withdrawn</p>
-                  <p className="text-3xl font-bold text-purple-500">
+                  <p className="text-2xl md:text-3xl font-bold text-purple-500">
                     {formatNaira(withdrawals.filter(w => w.status === "approved").reduce((sum: number, w: any) => sum + (w.amount || 0), 0))}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl mb-6 flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-semibold text-yellow-700 dark:text-yellow-300">Manual Payout Notice</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Withdrawals are processed manually by our admin team via direct bank transfer. Please allow a <strong>minimum of 30 minutes</strong> for the funds to reflect in your account after approval. You can only withdraw funds that have been released after delivery confirmation.
                   </p>
                 </div>
               </div>
@@ -963,7 +1091,7 @@ export default function SupplierDashboardPage() {
                 </div>
               </div>
 
-              <form onSubmit={handleSaveAccountDetails} className="space-y-6">
+              <form onSubmit={handleInitiateBankUpdate} className="space-y-6">
                 <div>
                   <label className="block text-sm font-medium mb-1.5">
                     <MapPin className="w-4 h-4 inline mr-1" />
@@ -1037,9 +1165,12 @@ export default function SupplierDashboardPage() {
                     {isSavingAccount ? (
                       <><Loader2 className="w-4 h-4 animate-spin" /> Saving...</>
                     ) : (
-                      <><CheckCircle className="w-4 h-4" /> Save Details</>
+                      <><KeyRound className="w-4 h-4" /> Verify OTP & Save Details</>
                     )}
                   </button>
+                  <p className="text-xs text-muted-foreground mt-2 text-center">
+                    🔒 A 6-digit OTP will be sent to your registered contact for security verification.
+                  </p>
                 </div>
               </form>
 
@@ -1403,19 +1534,13 @@ export default function SupplierDashboardPage() {
                     </div>
                   )}
 
+                  {/* ✅ FIXED: Order Status Timeline */}
                   <div className="p-4 rounded-xl bg-muted/30">
                     <h4 className="font-bold mb-4">Order Status</h4>
                     <div className="space-y-3">
-                      {[
-                        { status: "pending_supplier_acceptance", label: "Order Created", icon: Package },
-                        { status: "driver_searching", label: "Searching Driver", icon: Search },
-                        { status: "driver_assigned", label: "Driver Assigned", icon: CheckCircle },
-                        { status: "loading", label: "Loading Material", icon: Truck },
-                        { status: "in_transit", label: "In Transit", icon: Navigation },
-                        { status: "delivered", label: "Delivered", icon: CheckCircle },
-                        { status: "completed", label: "Completed", icon: CheckCircle },
-                      ].map((step, index) => {
-                        const isCompleted = Object.keys(getStatusLabel).indexOf(trackingOrder.status) >= Object.keys(getStatusLabel).indexOf(step.status);
+                      {orderStatusSteps.map((step, index) => {
+                        const stepIndex = orderStatusSteps.findIndex(s => s.status === trackingOrder.status);
+                        const isCompleted = index <= stepIndex;
                         const StepIcon = step.icon;
                         return (
                           <div key={step.status} className="flex items-center gap-3">
@@ -1492,9 +1617,7 @@ export default function SupplierDashboardPage() {
                         <button 
                           onClick={async () => {
                             await navigator.clipboard.writeText(generatedTrackingLink);
-                            await import("@/app/actions/tracking").then(mod => 
-                              mod.updateTrackingShareMethod(generatedTrackingToken, "copied")
-                            );
+                            await updateTrackingShareMethod(generatedTrackingToken, "copied");
                             addToast({ type: "success", title: "Copied!", message: "Link copied and logged." });
                           }}
                           className="px-4 py-3 bg-slate-700 text-white rounded-xl font-medium hover:bg-slate-600 transition-colors flex items-center gap-2 cursor-pointer"
@@ -1507,9 +1630,7 @@ export default function SupplierDashboardPage() {
                     <div className="flex gap-3 pt-2">
                       <button 
                         onClick={async () => {
-                          await import("@/app/actions/tracking").then(mod => 
-                            mod.updateTrackingShareMethod(generatedTrackingToken, "whatsapp")
-                          );
+                          await updateTrackingShareMethod(generatedTrackingToken, "whatsapp");
                           
                           const shortId = selectedOrderForLink.id ? selectedOrderForLink.id.slice(0, 8).toUpperCase() : "N/A";
                           const destination = selectedOrderForLink.delivery_location || "Destination";
@@ -1538,7 +1659,7 @@ export default function SupplierDashboardPage() {
         )}
       </AnimatePresence>
 
-      {/* Withdrawal Request Modal */}
+      {/* Withdrawal Request Modal with 30-Minute Warning */}
       <AnimatePresence>
         {showWithdrawalModal && (
           <>
@@ -1569,12 +1690,22 @@ export default function SupplierDashboardPage() {
                   </button>
                 </div>
 
+                <div className="p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl mb-4 flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-yellow-700 dark:text-yellow-300">Manual Payout Notice</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Please allow a <strong>minimum of 30 minutes</strong> for the funds to reflect in your bank account. Withdrawals are processed manually by our admin team.
+                    </p>
+                  </div>
+                </div>
+
                 <div className="p-4 bg-green-500/10 rounded-xl mb-6">
                   <p className="text-sm text-muted-foreground">Available Balance</p>
                   <p className="text-2xl font-bold text-green-500">{formatNaira(availableBalance)}</p>
                 </div>
 
-                <form onSubmit={handleRequestWithdrawal} className="space-y-4">
+                <form onSubmit={handleInitiateWithdrawal} className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium mb-1.5">Withdrawal Amount (₦) <span className="text-red-500">*</span></label>
                     <input
@@ -1618,14 +1749,103 @@ export default function SupplierDashboardPage() {
                       disabled={isRequestingWithdrawal || !accountDetails.bankName}
                       className="flex-1 py-3 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      {isRequestingWithdrawal ? (
-                        <><Loader2 className="w-4 h-4 animate-spin" /> Processing...</>
-                      ) : (
-                        <><CheckCircle className="w-4 h-4" /> Submit Request</>
-                      )}
+                      <KeyRound className="w-4 h-4" /> Verify OTP & Submit
                     </button>
                   </div>
                 </form>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* OTP Verification Modal */}
+      <AnimatePresence>
+        {showOtpModal && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }} 
+              animate={{ opacity: 1 }} 
+              exit={{ opacity: 0 }}
+              onClick={() => !isVerifyingOtp && setShowOtpModal(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[60]"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="fixed inset-0 z-[60] flex items-center justify-center p-4 pointer-events-none"
+            >
+              <div className="glass rounded-2xl max-w-md w-full p-6 pointer-events-auto shadow-2xl border border-orange-500/30">
+                <div className="flex items-center justify-between mb-6">
+                  <h3 className="text-xl font-bold flex items-center gap-2">
+                    <KeyRound className="w-6 h-6 text-orange-500" /> Security Verification
+                  </h3>
+                  <button 
+                    onClick={() => setShowOtpModal(false)}
+                    disabled={isVerifyingOtp}
+                    className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="p-4 bg-orange-500/10 rounded-xl mb-6 flex items-start gap-3">
+                  <AlertCircle className="w-5 h-5 text-orange-500 flex-shrink-0 mt-0.5" />
+                  <p className="text-sm text-muted-foreground">
+                    {otpAction === "withdrawal" 
+                      ? "For your security, please enter the 6-digit OTP to authorize this withdrawal request." 
+                      : "For your security, please enter the 6-digit OTP to update your bank account details."}
+                  </p>
+                </div>
+
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium mb-1.5">Enter OTP <span className="text-red-500">*</span></label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={otp}
+                        onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        className="flex-1 px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 text-center tracking-widest font-mono text-xl font-bold"
+                        placeholder="000000"
+                        maxLength={6}
+                        autoFocus
+                        disabled={isVerifyingOtp}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSendOtp}
+                        disabled={isSendingOtp || isVerifyingOtp}
+                        className="px-4 py-3 bg-muted hover:bg-muted/80 border border-border rounded-xl text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {isSendingOtp ? <Loader2 className="w-4 h-4 animate-spin" /> : "Resend"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-3 pt-2">
+                    <button 
+                      type="button"
+                      onClick={() => setShowOtpModal(false)}
+                      disabled={isVerifyingOtp}
+                      className="flex-1 py-3 rounded-xl font-medium hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button 
+                      onClick={otpAction === "withdrawal" ? handleConfirmWithdrawal : handleConfirmBankUpdate}
+                      disabled={isVerifyingOtp || otp.length !== 6}
+                      className="flex-1 py-3 bg-orange-500 text-white rounded-xl font-bold hover:bg-orange-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {isVerifyingOtp ? (
+                        <><Loader2 className="w-4 h-4 animate-spin" /> Verifying...</>
+                      ) : (
+                        <><CheckCircle className="w-4 h-4" /> Verify & Proceed</>
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
             </motion.div>
           </>

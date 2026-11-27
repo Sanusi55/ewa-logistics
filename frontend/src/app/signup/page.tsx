@@ -4,7 +4,7 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   User, Truck, Building2, Shield, Mail, Lock, Phone, 
-  MapPin, ArrowRight, CheckCircle, Loader2, Eye, EyeOff, AlertCircle, Layers
+  MapPin, ArrowRight, CheckCircle, Loader2, Eye, EyeOff, AlertCircle, Layers, Wrench, Calendar, Container
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -56,6 +56,33 @@ const roles = [
     bg: "bg-emerald-500/10",
     border: "border-emerald-500"
   },
+  {
+    id: "equipment_owner",
+    label: "Equipment Owner",
+    desc: "I want to rent out my machines & equipment",
+    icon: Wrench,
+    color: "from-indigo-500 to-purple-500",
+    bg: "bg-indigo-500/10",
+    border: "border-indigo-500"
+  },
+  {
+    id: "rental_customer",
+    label: "Rental Customer",
+    desc: "I want to rent equipment & book trucks",
+    icon: Calendar,
+    color: "from-amber-500 to-yellow-500",
+    bg: "bg-amber-500/10",
+    border: "border-amber-500"
+  },
+  {
+    id: "equipment_driver", // ✅ NEW ROLE
+    label: "Equipment Driver",
+    desc: "I transport heavy machinery (Lowbed, Flatbed, etc.)",
+    icon: Container,
+    color: "from-cyan-500 to-blue-600",
+    bg: "bg-cyan-500/10",
+    border: "border-cyan-500"
+  }
 ];
 
 export default function SignupPage() {
@@ -78,7 +105,9 @@ export default function SignupPage() {
     rcNumber: "",
     fleetSize: "",
     truckDetails: "",
-    warehouseAddress: "", // ✅ NEW: Warehouse/Business Address for suppliers
+    warehouseAddress: "",
+    truckCategory: "", // ✅ NEW
+    truckCapacity: "", // ✅ NEW
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -131,6 +160,11 @@ export default function SignupPage() {
       if (!formData.rcNumber.trim()) newErrors.rcNumber = "RC Number is required for KYC";
       if (!formData.fleetSize.trim()) newErrors.fleetSize = "Estimated fleet size is required";
     }
+    // ✅ NEW: Validation for Equipment Driver
+    if (selectedRole === "equipment_driver") {
+      if (!formData.truckCategory) newErrors.truckCategory = "Truck category is required";
+      if (!formData.truckCapacity.trim()) newErrors.truckCapacity = "Truck capacity is required";
+    }
 
     setErrors(newErrors);
     
@@ -174,8 +208,10 @@ export default function SignupPage() {
             company_name: formData.companyName,
             rc_number: formData.rcNumber,
             fleet_size: formData.fleetSize,
-            truck_details: formData.truckDetails,
-            warehouse_address: formData.warehouseAddress, // ✅ Save warehouse address
+            truck_details: selectedRole === "driver" ? formData.truckDetails : null,
+            truck_category: selectedRole === "equipment_driver" ? formData.truckCategory : null, // ✅ NEW
+            truck_capacity: selectedRole === "equipment_driver" ? formData.truckCapacity : null, // ✅ NEW
+            warehouse_address: formData.warehouseAddress,
           },
         },
       });
@@ -203,7 +239,9 @@ export default function SignupPage() {
           rc_number: selectedRole === "fleet_company" ? formData.rcNumber : null,
           fleet_size: selectedRole === "fleet_company" ? formData.fleetSize : null,
           truck_details: selectedRole === "driver" ? formData.truckDetails : null,
-          warehouse_address: selectedRole === "supplier" ? formData.warehouseAddress : null, // ✅ Save warehouse address
+          truck_category: selectedRole === "equipment_driver" ? formData.truckCategory : null, // ✅ NEW
+          truck_capacity: selectedRole === "equipment_driver" ? formData.truckCapacity : null, // ✅ NEW
+          warehouse_address: selectedRole === "supplier" ? formData.warehouseAddress : null,
           updated_at: new Date().toISOString(),
           created_at: new Date().toISOString(),
         };
@@ -237,7 +275,7 @@ export default function SignupPage() {
 
       addToast({ 
         type: "success", 
-        title: "Account Created! ", 
+        title: "Account Created! 🎉", 
         message: `Welcome to EWA Logistics! Your ${selectedRole.replace('_', ' ')} account has been created. Please login to continue.` 
       });
 
@@ -397,7 +435,6 @@ export default function SignupPage() {
                     </div>
                   )}
 
-                  {/* ✅ NEW: Warehouse/Business Address Field (Only for Suppliers) */}
                   {selectedRole === "supplier" && (
                     <div>
                       <label className="block text-sm font-medium mb-1.5">
@@ -408,13 +445,10 @@ export default function SignupPage() {
                         value={formData.warehouseAddress}
                         onChange={(e) => setFormData({...formData, warehouseAddress: e.target.value})}
                         className={`w-full px-4 py-3 bg-muted/50 border rounded-xl outline-none focus:ring-2 transition-all resize-none ${errors.warehouseAddress ? "border-red-500 focus:ring-red-500/20" : "border-border focus:ring-orange-500/20 focus:border-orange-500"}`}
-                        placeholder="Enter your complete warehouse or business address (e.g., 123 Industrial Layout, Ikeja, Lagos)"
+                        placeholder="Enter your complete warehouse or business address"
                         rows={3}
                       />
                       {errors.warehouseAddress && <p className="text-xs text-red-500 mt-1">{errors.warehouseAddress}</p>}
-                      <p className="text-xs text-muted-foreground mt-1">
-                        This address will be used as the pickup location for all your orders
-                      </p>
                     </div>
                   )}
 
@@ -456,6 +490,40 @@ export default function SignupPage() {
                         placeholder="e.g. Volvo Tipper, ABC-123-DE, 30 tons"
                       />
                       {errors.truckDetails && <p className="text-xs text-red-500 mt-1">{errors.truckDetails}</p>}
+                    </div>
+                  )}
+
+                  {/* ✅ NEW: Equipment Driver Specific Fields */}
+                  {selectedRole === "equipment_driver" && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium mb-1.5">Truck Category <span className="text-red-500">*</span></label>
+                        <select
+                          value={formData.truckCategory}
+                          onChange={(e) => setFormData({...formData, truckCategory: e.target.value})}
+                          className={`w-full px-4 py-3 bg-muted/50 border rounded-xl outline-none focus:ring-2 transition-all ${errors.truckCategory ? "border-red-500 focus:ring-red-500/20" : "border-border focus:ring-orange-500/20 focus:border-orange-500"}`}
+                        >
+                          <option value="">Select Category</option>
+                          <option value="Tipper trucks">Tipper trucks</option>
+                          <option value="Side-body trucks">Side-body trucks</option>
+                          <option value="Flatbeds">Flatbeds</option>
+                          <option value="Vans">Vans</option>
+                          <option value="Lowbeds">Lowbeds</option>
+                          <option value="Pickup trucks">Pickup trucks</option>
+                        </select>
+                        {errors.truckCategory && <p className="text-xs text-red-500 mt-1">{errors.truckCategory}</p>}
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium mb-1.5">Truck Capacity <span className="text-red-500">*</span></label>
+                        <input
+                          type="text"
+                          value={formData.truckCapacity}
+                          onChange={(e) => setFormData({...formData, truckCapacity: e.target.value})}
+                          className={`w-full px-4 py-3 bg-muted/50 border rounded-xl outline-none focus:ring-2 transition-all ${errors.truckCapacity ? "border-red-500 focus:ring-red-500/20" : "border-border focus:ring-orange-500/20 focus:border-orange-500"}`}
+                          placeholder="e.g., 40 Tons"
+                        />
+                        {errors.truckCapacity && <p className="text-xs text-red-500 mt-1">{errors.truckCapacity}</p>}
+                      </div>
                     </div>
                   )}
 

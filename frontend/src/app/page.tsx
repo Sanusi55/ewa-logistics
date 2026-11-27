@@ -6,7 +6,7 @@ import {
   CheckCircle, Star, Phone, Mail, ChevronDown, ChevronUp, Send, Globe, 
   Share2, Camera, Link as LinkIcon, Zap, Lock, Award, RefreshCw, 
   MessageCircle, Shield, Clock, Building2, Users, Keyboard, FileText, Loader2,
-  ShoppingCart
+  ShoppingCart, Wrench
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import Link from "next/link";
@@ -279,6 +279,31 @@ export default function Home() {
               transition={{ delay: 0.6 }} 
               className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-8 md:mb-16"
             >
+              {/* ✅ Two NEW service buttons grouped so they sit side-by-side on mobile */}
+              <div className="flex gap-3 w-full sm:w-auto">
+                <Link
+                  href="/equipment-rentals"
+                  className="group relative flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-3 md:px-6 md:py-3.5 border border-white/30 text-white font-semibold rounded-full hover:bg-white/10 backdrop-blur-sm transition-all active:scale-95"
+                >
+                  <Wrench className="w-4 h-4 text-orange-400" />
+                  Rent Equipment
+                  <span className="absolute -top-2 -right-2 px-2 py-0.5 text-[10px] font-bold bg-orange-500 text-white rounded-full shadow-md shadow-orange-500/40">
+                    NEW
+                  </span>
+                </Link>
+
+                <Link
+                  href="/truck-booking"
+                  className="group relative flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-3 md:px-6 md:py-3.5 border border-white/30 text-white font-semibold rounded-full hover:bg-white/10 backdrop-blur-sm transition-all active:scale-95"
+                >
+                  <Truck className="w-4 h-4 text-orange-400" />
+                  Book a Truck
+                  <span className="absolute -top-2 -right-2 px-2 py-0.5 text-[10px] font-bold bg-orange-500 text-white rounded-full shadow-md shadow-orange-500/40">
+                    NEW
+                  </span>
+                </Link>
+              </div>
+
               <Link
                 href="/materials"
                 className="group w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 md:px-8 md:py-4 bg-gradient-to-r from-orange-500 to-red-600 text-white font-semibold rounded-full shadow-lg shadow-orange-500/25 hover:shadow-orange-500/40 transition-all active:scale-95"

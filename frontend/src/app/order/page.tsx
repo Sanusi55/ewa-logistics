@@ -4,15 +4,15 @@ import { useState, useEffect, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   ArrowLeft, ArrowRight, CheckCircle, AlertCircle, MapPin, 
-  CreditCard, Building2, Smartphone, Truck, Package, 
-  ShieldCheck, X, Loader2, ChevronRight, ChevronDown
+  CreditCard, Building2, Truck, Package, 
+  ShieldCheck, X, Loader2, ChevronRight, ChevronDown,
+  Copy, Check, FileText, Upload, Info, Minus, Plus, Trash2
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Navbar from "@/components/navbar";
 import { useToast } from "@/components/providers/toast-provider";
 import { getMaterialById } from "@/app/actions/materials";
-import { initializeSecurePayment } from "@/app/actions/paystack"; 
 import { createClient } from "@/lib/supabase/client";
 
 const nigerianStates = [
@@ -23,21 +23,47 @@ const nigerianStates = [
   "Taraba", "Yobe", "Zamfara"
 ];
 
+interface CartItem {
+  material: {
+    id: string;
+    name: string;
+    description: string;
+    price_per_ton: number;
+    unit: string;
+    image_url: string;
+    supplier_id: string;
+  };
+  quantity: number;
+}
+
+interface Supplier {
+  id: string;
+  full_name: string;
+  state?: string;
+  town?: string;
+  lga?: string;
+  warehouse_address?: string;
+}
+
 function OrderPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const materialId = searchParams.get("material");
+  const supplierId = searchParams.get("supplier");
   
   const { addToast } = useToast();
+  const supabase = createClient();
   const [step, setStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
-  const [material, setMaterial] = useState<any>(null);
-  const [supplierName, setSupplierName] = useState<string>("");
   
-  // ✅ NEW: State to hold the supplier's exact warehouse address
-  const [supplierWarehouseAddress, setSupplierWarehouseAddress] = useState<string>("Supplier Warehouse");
-  const [isLoadingMaterial, setIsLoadingMaterial] = useState(true);
+  // ✅ NEW: Cart-based state
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [supplier, setSupplier] = useState<Supplier | null>(null);
+  const [isLoadingCart, setIsLoadingCart] = useState(true);
+  
+  const [paymentProofFile, setPaymentProofFile] = useState<File | null>(null);
+  const [paymentProofPreview, setPaymentProofPreview] = useState<string | null>(null);
+  const [copiedAccount, setCopiedAccount] = useState(false);
   
   const [formData, setFormData] = useState({
     fullName: "",
@@ -45,8 +71,6 @@ function OrderPageContent() {
     address: "",
     city: "",
     state: "",
-    quantity: 0,
-    paymentMethod: "card",
     promoCode: "",
     useCustomOffer: false,
     customDeliveryOffer: "",
@@ -54,32 +78,57 @@ function OrderPageContent() {
 
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  // ✅ Load cart from localStorage and fetch supplier details
   useEffect(() => {
-    if (materialId) {
-      getMaterialById(materialId).then(async ({ data, error }) => {
-        if (data) {
-          setMaterial(data);
-          if (data.supplier_id) {
-            const supabase = createClient();
-            // ✅ UPDATED: Fetch both full_name and warehouse_address
-            const { data: profile } = await supabase
-              .from("profiles")
-              .select("full_name, warehouse_address")
-              .eq("id", data.supplier_id)
-              .single();
-            
-            if (profile) {
-              if (profile.full_name) setSupplierName(profile.full_name);
-              if (profile.warehouse_address) setSupplierWarehouseAddress(profile.warehouse_address);
-            }
-          }
+    async function loadCart() {
+      setIsLoadingCart(true);
+      
+      try {
+        const savedCart = localStorage.getItem("ewa_cart");
+        const savedSupplierId = localStorage.getItem("ewa_cart_supplier");
+        
+        if (!savedCart || !savedSupplierId) {
+          addToast({ type: "error", title: "Cart Empty", message: "Please add items to your cart first." });
+          router.push("/materials");
+          return;
         }
-        setIsLoadingMaterial(false);
-      });
-    } else {
-      setIsLoadingMaterial(false);
+
+        const parsedCart: CartItem[] = JSON.parse(savedCart);
+        
+        // ✅ Verify all items are from the same supplier
+        const allSameSupplier = parsedCart.every(item => item.material.supplier_id === savedSupplierId);
+        if (!allSameSupplier) {
+          addToast({ type: "error", title: "Cart Error", message: "All items must be from the same supplier." });
+          router.push("/materials");
+          return;
+        }
+
+        setCartItems(parsedCart);
+
+        // Fetch supplier details
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("id, full_name, state, town, lga, warehouse_address")
+          .eq("id", savedSupplierId)
+          .single();
+
+        if (profile) {
+          setSupplier(profile);
+        } else {
+          addToast({ type: "error", title: "Supplier Not Found", message: "Could not load supplier details." });
+          router.push("/materials");
+        }
+      } catch (error) {
+        console.error("Failed to load cart:", error);
+        addToast({ type: "error", title: "Error", message: "Failed to load cart. Please try again." });
+        router.push("/materials");
+      } finally {
+        setIsLoadingCart(false);
+      }
     }
-  }, [materialId]);
+
+    loadCart();
+  }, []);
 
   const validateStep1 = () => {
     const newErrors: Record<string, string> = {};
@@ -92,8 +141,7 @@ function OrderPageContent() {
     if (!formData.address.trim()) newErrors.address = "Delivery address is required";
     if (!formData.city.trim()) newErrors.city = "City is required";
     if (!formData.state.trim()) newErrors.state = "State is required";
-    if (!material) newErrors.material = "Please select a material first";
-    if (formData.quantity < 1) newErrors.quantity = "Quantity must be at least 1";
+    if (cartItems.length === 0) newErrors.cart = "Your cart is empty";
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -113,38 +161,108 @@ function OrderPageContent() {
     }
   };
 
-  const subtotal = material ? material.price_per_ton * formData.quantity : 0;
-  const serviceCharge = 0; // ✅ CHANGED: Service charge temporarily set to 0 to gain traction
+  // ✅ Calculate totals across all cart items
+  const subtotal = cartItems.reduce((sum, item) => sum + (item.material.price_per_ton * item.quantity), 0);
+  const serviceCharge = 0;
   const deliveryOffer = formData.useCustomOffer ? (parseInt(formData.customDeliveryOffer) || 0) : 0;
   const totalAmount = subtotal + serviceCharge + deliveryOffer;
+  const totalItems = cartItems.reduce((sum, item) => sum + item.quantity, 0);
 
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      if (file.size > 5 * 1024 * 1024) {
+        addToast({ type: "error", title: "File Too Large", message: "Image must be less than 5MB." });
+        e.target.value = "";
+        return;
+      }
+      setPaymentProofFile(file);
+      const reader = new FileReader();
+      reader.onloadend = () => setPaymentProofPreview(reader.result as string);
+      reader.readAsDataURL(file);
+    }
+  };
+
+  // ✅ Create orders for all cart items
   const handleCheckout = async () => {
     setIsSubmitting(true);
     
-    const orderData = {
-      material_type: material?.name || "Construction Material",
-      tonnage: formData.quantity,
-      unit: material?.unit || "tons", // ✅ CRITICAL FIX: Pass the material unit to the backend!
-      pickup_location: supplierWarehouseAddress || "Supplier Warehouse", 
-      delivery_location: `${formData.city}, ${formData.state}`,
-      delivery_address: formData.address,
-      customer_notes: `Phone: ${formData.phone}${formData.promoCode ? ` | Promo: ${formData.promoCode}` : ''}${formData.useCustomOffer ? ` | Delivery Offer: ₦${formData.customDeliveryOffer}` : ''}`,
-      total_amount: totalAmount,
-      delivery_fee_offer: formData.useCustomOffer ? (parseInt(formData.customDeliveryOffer) || 0) : null,
-    };
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        addToast({ type: "error", title: "Login Required", message: "Please login to place an order." });
+        setIsSubmitting(false);
+        return;
+      }
 
-    const result = await initializeSecurePayment(orderData);
+      // Upload payment proof if provided
+      let paymentProofUrl = null;
+      if (paymentProofFile) {
+        const fileExt = paymentProofFile.name.split(".").pop();
+        const fileName = `${user.id}/${Date.now()}_proof.${fileExt}`;
+        const { error: uploadError } = await supabase.storage
+          .from("payment-proofs")
+          .upload(fileName, paymentProofFile);
 
-    if (result.error) {
-      addToast({ type: "error", title: "Checkout Failed", message: result.error });
-      setIsSubmitting(false);
-    } else if (result.checkoutUrl) {
-      addToast({ 
-        type: "info", 
-        title: "Redirecting...", 
-        message: "Taking you to secure Flutterwave checkout" 
+        if (uploadError) {
+          console.error("❌ Payment proof upload error:", uploadError);
+        } else {
+          const { data: { publicUrl } } = supabase.storage.from("payment-proofs").getPublicUrl(fileName);
+          paymentProofUrl = publicUrl;
+        }
+      }
+
+      // ✅ Create one order per cart item (all from same supplier)
+      const orderPromises = cartItems.map(async (item) => {
+        const itemTotal = item.material.price_per_ton * item.quantity;
+        const generatedRef = `ORD-${item.material.id.slice(0, 8).toUpperCase()}-${Date.now().toString().slice(-6)}`;
+
+        const { data: order, error } = await supabase
+          .from("orders")
+          .insert({
+            customer_id: user.id,
+            material_type: item.material.name,
+            tonnage: item.quantity,
+            unit: item.material.unit,
+            pickup_location: supplier?.warehouse_address || "Supplier Warehouse", 
+            delivery_location: `${formData.city}, ${formData.state}`,
+            delivery_address: formData.address,
+            customer_name: formData.fullName,
+            customer_phone: formData.phone,
+            total_amount: itemTotal,
+            delivery_fee_offer: formData.useCustomOffer ? (parseInt(formData.customDeliveryOffer) || 0) : null,
+            customer_notes: `${formData.promoCode ? `Promo: ${formData.promoCode} | ` : ''}Payment Ref: ${generatedRef}${formData.useCustomOffer ? ` | Delivery Offer: ₦${formData.customDeliveryOffer}` : ''} | Multi-item order from ${supplier?.full_name}`,
+            payment_reference: generatedRef,
+            payment_proof_url: paymentProofUrl,
+            status: "pending_payment",
+            is_paid: false,
+          })
+          .select("id")
+          .single();
+
+        if (error) throw error;
+        return order;
       });
-      window.location.href = result.checkoutUrl;
+
+      const orders = await Promise.all(orderPromises);
+
+      addToast({ 
+        type: "success", 
+        title: "Order Placed! 🎉", 
+        message: `${totalItems} item(s) from ${supplier?.full_name} submitted. Admin will verify payment shortly.` 
+      });
+      
+      // ✅ Clear cart after successful order
+      localStorage.removeItem("ewa_cart");
+      localStorage.removeItem("ewa_cart_supplier");
+      
+      router.push("/dashboard/orders");
+      
+    } catch (err: any) {
+      console.error("❌ Order creation error:", err);
+      addToast({ type: "error", title: "Order Failed", message: err.message || "Failed to create order." });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -156,13 +274,7 @@ function OrderPageContent() {
     }
   };
 
-  const paymentMethods = [
-    { id: "card", label: "Credit / Debit Card", icon: CreditCard, desc: "Secure payment via Flutterwave" },
-    { id: "bank", label: "Bank Transfer", icon: Building2, desc: "Direct transfer to escrow account" },
-    { id: "mobile", label: "Mobile Money", icon: Smartphone, desc: "Pay via USSD or Mobile Wallet" },
-  ];
-
-  if (isLoadingMaterial) {
+  if (isLoadingCart) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-orange-500" />
@@ -170,12 +282,12 @@ function OrderPageContent() {
     );
   }
 
-  if (!material && materialId) {
+  if (cartItems.length === 0) {
     return (
       <div className="min-h-screen bg-background flex flex-col items-center justify-center p-6 text-center">
         <AlertCircle className="w-16 h-16 text-red-500 mb-4" />
-        <h2 className="text-2xl font-bold mb-2">Material Not Found</h2>
-        <p className="text-muted-foreground mb-6">The material you are trying to order does not exist.</p>
+        <h2 className="text-2xl font-bold mb-2">Cart is Empty</h2>
+        <p className="text-muted-foreground mb-6">Please add materials to your cart before checkout.</p>
         <Link href="/materials">
           <button className="px-6 py-3 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition-colors cursor-pointer">
             Browse Materials
@@ -321,36 +433,100 @@ function OrderPageContent() {
                     <CreditCard className="w-5 h-5 text-orange-500" /> Payment Method
                   </h2>
                   
-                  <div className="space-y-4 mb-8">
-                    {paymentMethods.map((method) => (
-                      <label 
-                        key={method.id}
-                        className={`flex items-center gap-4 p-4 rounded-xl border-2 cursor-pointer transition-all ${
-                          formData.paymentMethod === method.id 
-                            ? "border-orange-500 bg-orange-500/5" 
-                            : "border-border hover:border-orange-500/30 hover:bg-muted/30"
-                        }`}
-                      >
-                        <input 
-                          type="radio" 
-                          name="payment" 
-                          value={method.id}
-                          checked={formData.paymentMethod === method.id}
-                          onChange={(e) => setFormData({...formData, paymentMethod: e.target.value})}
-                          className="hidden"
-                        />
-                        <div className={`p-3 rounded-lg ${formData.paymentMethod === method.id ? "bg-orange-500 text-white" : "bg-muted text-muted-foreground"}`}>
-                          <method.icon className="w-6 h-6" />
+                  {/* ✅ Bank Transfer Details Card */}
+                  <div className="p-5 bg-orange-500/5 border-2 border-orange-500/30 rounded-xl mb-6">
+                    <div className="flex items-start gap-3 mb-4">
+                      <div className="p-2.5 rounded-lg bg-orange-500 text-white flex-shrink-0">
+                        <Building2 className="w-5 h-5" />
+                      </div>
+                      <div className="flex-1">
+                        <h3 className="font-bold text-lg">Bank Transfer (Escrow)</h3>
+                        <p className="text-sm text-muted-foreground mt-0.5">
+                          Transfer the exact amount to the account below. Your payment is held securely in escrow until delivery is confirmed.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 bg-background/70 p-4 rounded-lg border border-border/50">
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm text-muted-foreground">Bank:</span>
+                        <span className="font-bold text-foreground">Zenith Bank</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm text-muted-foreground">Account Name:</span>
+                        <span className="font-bold text-foreground">Ewa Logistics Limited</span>
+                      </div>
+                      <div className="flex justify-between items-center pt-2 border-t border-border/50">
+                        <span className="text-sm text-muted-foreground">Account Number:</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-orange-500 text-lg tracking-wider">1312736500</span>
+                          <button 
+                            onClick={() => {
+                              navigator.clipboard.writeText("1312736500");
+                              setCopiedAccount(true);
+                              setTimeout(() => setCopiedAccount(false), 2000);
+                              addToast({ type: "success", title: "Copied!", message: "Account number copied to clipboard." });
+                            }}
+                            className="p-1.5 hover:bg-muted rounded-lg transition-colors cursor-pointer text-muted-foreground"
+                            title="Copy Account Number"
+                          >
+                            {copiedAccount ? <Check className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4" />}
+                          </button>
                         </div>
-                        <div className="flex-1">
-                          <p className="font-semibold">{method.label}</p>
-                          <p className="text-sm text-muted-foreground">{method.desc}</p>
+                      </div>
+                      <div className="flex justify-between items-center pt-2 border-t border-border/50">
+                        <span className="text-sm text-muted-foreground">Amount to Transfer:</span>
+                        <span className="font-bold text-orange-500 text-lg">₦{totalAmount.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between items-center pt-2 border-t border-border/50">
+                        <span className="text-sm text-muted-foreground">Items:</span>
+                        <span className="font-bold text-foreground">{totalItems} item(s) from {supplier?.full_name}</span>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg flex items-start gap-2">
+                      <Info className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
+                      <p className="text-xs text-blue-700 dark:text-blue-300">
+                        <strong>Important:</strong> Use the payment reference shown in your order confirmation. Orders are verified within 30 minutes.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* ✅ Payment Proof Upload */}
+                  <div className="mb-6">
+                    <label className="block text-sm font-medium mb-1.5">
+                      Payment Proof / Receipt <span className="text-muted-foreground font-normal">(Optional but recommended)</span>
+                    </label>
+                    <div className="relative border-2 border-dashed border-muted-foreground/20 rounded-xl p-4 text-center hover:bg-muted/30 transition-colors cursor-pointer">
+                      <input 
+                        type="file" 
+                        accept="image/*" 
+                        onChange={handleFileChange} 
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" 
+                      />
+                      {paymentProofPreview ? (
+                        <div className="relative inline-block">
+                          <img src={paymentProofPreview} alt="Proof Preview" className="max-h-40 mx-auto rounded-lg object-cover" />
+                          <button 
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              setPaymentProofFile(null);
+                              setPaymentProofPreview(null);
+                            }}
+                            className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 hover:bg-red-600 transition-colors shadow-sm"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
                         </div>
-                        <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${formData.paymentMethod === method.id ? "border-orange-500" : "border-muted-foreground"}`}>
-                          {formData.paymentMethod === method.id && <div className="w-2.5 h-2.5 rounded-full bg-orange-500" />}
+                      ) : (
+                        <div className="flex flex-col items-center gap-2 text-muted-foreground">
+                          <Upload className="w-6 h-6" />
+                          <p className="text-sm font-medium">Click to upload transfer receipt</p>
+                          <p className="text-xs">JPG, PNG up to 5MB</p>
                         </div>
-                      </label>
-                    ))}
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex justify-between items-center pt-6 border-t border-border">
@@ -379,37 +555,43 @@ function OrderPageContent() {
                   <Package className="w-5 h-5 text-orange-500" /> Order Summary
                 </h3>
                 
-                {material && (
-                  <div className="space-y-4 mb-6">
-                    <div className="flex items-start gap-3 pb-4 border-b border-border">
-                      <div className="w-16 h-16 rounded-lg bg-muted flex items-center justify-center flex-shrink-0">
-                        <Truck className="w-6 h-6 text-muted-foreground" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-sm truncate">{material.name}</p>
-                        <p className="text-xs text-muted-foreground">₦{material.price_per_ton.toLocaleString()} / {material.unit}</p>
-                        {supplierName && (
-                          <p className="text-xs text-orange-500 font-medium mt-1 flex items-center gap-1">
-                            <Building2 className="w-3 h-3" /> Supplier: {supplierName}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    
-                    <div>
-                      <label className="block text-sm font-medium mb-1.5">Quantity ({material.unit}) <span className="text-red-500">*</span></label>
-                      <input 
-                        type="number" 
-                        min="0"
-                        value={formData.quantity === 0 ? "" : formData.quantity}
-                        onChange={(e) => setFormData({...formData, quantity: parseInt(e.target.value) || 0})}
-                        className="w-full px-4 py-2.5 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
-                        placeholder="0"
-                      />
-                    </div>
+                {/* ✅ Supplier Info */}
+                {supplier && (
+                  <div className="p-3 bg-muted/30 rounded-lg border border-border mb-4">
+                    <p className="text-xs text-muted-foreground mb-1">Supplier</p>
+                    <p className="font-semibold text-sm">{supplier.full_name}</p>
+                    {supplier.warehouse_address && (
+                      <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
+                        <MapPin className="w-3 h-3" /> {supplier.warehouse_address}
+                      </p>
+                    )}
                   </div>
                 )}
 
+                {/* ✅ Cart Items List */}
+                <div className="space-y-3 mb-6">
+                  {cartItems.map((item) => (
+                    <div key={item.material.id} className="flex items-start gap-3 pb-3 border-b border-border last:border-0">
+                      <div className="w-12 h-12 rounded-lg bg-muted flex items-center justify-center flex-shrink-0 overflow-hidden">
+                        {item.material.image_url ? (
+                          <img src={item.material.image_url} alt={item.material.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <Truck className="w-5 h-5 text-muted-foreground" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-sm truncate">{item.material.name}</p>
+                        <p className="text-xs text-muted-foreground">₦{item.material.price_per_ton.toLocaleString()} / {item.material.unit}</p>
+                        <p className="text-xs text-orange-500 font-semibold mt-1">Qty: {item.quantity}</p>
+                      </div>
+                      <div className="text-right flex-shrink-0">
+                        <p className="font-bold text-sm">₦{(item.material.price_per_ton * item.quantity).toLocaleString()}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* ✅ Delivery Offer & Promo */}
                 <div className="mb-6">
                   <label className="flex items-center gap-2 cursor-pointer mb-3">
                     <input 
@@ -454,10 +636,10 @@ function OrderPageContent() {
                   </div>
                 </div>
 
-                {/* ✅ UPDATED: Removed Service Charge from the UI */}
+                {/* ✅ Totals */}
                 <div className="space-y-2 pt-4 border-t border-border">
                   <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Subtotal</span>
+                    <span className="text-muted-foreground">Items ({totalItems})</span>
                     <span>₦{subtotal.toLocaleString()}</span>
                   </div>
                   {formData.useCustomOffer && deliveryOffer > 0 && (
@@ -482,6 +664,7 @@ function OrderPageContent() {
         </div>
       </main>
 
+      {/* ✅ Confirmation Modal */}
       <AnimatePresence>
         {showConfirmModal && (
           <>
@@ -505,9 +688,29 @@ function OrderPageContent() {
                   </div>
                   <h3 className="text-xl font-bold mb-2">Confirm Your Order?</h3>
                   <p className="text-sm text-muted-foreground">
-                    You are about to pay <span className="font-semibold text-foreground">₦{totalAmount.toLocaleString()}</span>. 
-                    Funds will be held securely in escrow.
+                    You are about to place an order for <span className="font-semibold text-foreground">₦{totalAmount.toLocaleString()}</span>. 
+                    Transfer the amount to the EWA escrow account shown above. Funds will be held securely until delivery is confirmed.
                   </p>
+                </div>
+
+                {/* ✅ Order Summary */}
+                <div className="p-4 bg-muted/30 rounded-xl mb-6 space-y-2 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Supplier:</span>
+                    <span className="font-medium">{supplier?.full_name}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Items:</span>
+                    <span className="font-medium">{totalItems} item(s)</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Delivery to:</span>
+                    <span className="font-medium text-right max-w-[60%]">{formData.city}, {formData.state}</span>
+                  </div>
+                  <div className="flex justify-between pt-2 border-t border-border">
+                    <span className="font-bold">Total to Transfer:</span>
+                    <span className="font-bold text-orange-500">₦{totalAmount.toLocaleString()}</span>
+                  </div>
                 </div>
 
                 <div className="flex gap-3">
@@ -525,9 +728,9 @@ function OrderPageContent() {
                     className="flex-1 py-3 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-70"
                   >
                     {isSubmitting ? (
-                      <><Loader2 className="w-4 h-4 animate-spin" /> Processing...</>
+                      <><Loader2 className="w-4 h-4 animate-spin" /> Placing Order...</>
                     ) : (
-                      <><ShieldCheck className="w-4 h-4" /> Pay Securely</>
+                      <><CheckCircle className="w-4 h-4" /> Place Order</>
                     )}
                   </button>
                 </div>

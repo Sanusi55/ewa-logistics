@@ -5,42 +5,70 @@ import { redirect } from "next/navigation";
 import { TOTP, Secret } from "otpauth";
 
 // ============================================
-//  REGULAR LOGIN (Customer/Supplier/Driver/Fleet)
+// 🔐 REGULAR LOGIN (Customer/Supplier/Driver/Fleet/Equipment Owner/Rental Customer/Equipment Driver)
 // ============================================
 export async function login(formData: FormData) {
-  const supabase = await createClient();
+  try {
+    console.log("🔵 Login attempt started for:", formData.get("email"));
+    
+    const supabase = await createClient();
+    const data = {
+      email: formData.get("email") as string,
+      password: formData.get("password") as string,
+    };
 
-  const data = {
-    email: formData.get("email") as string,
-    password: formData.get("password") as string,
-  };
-
-  const { error, data: authData } = await supabase.auth.signInWithPassword(data);
-
-  if (error) {
-    return { error: error.message };
-  }
-
-  if (authData.user) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", authData.user.id)
-      .maybeSingle();
-
-    //  STRICTLY BLOCK ADMINS FROM GENERAL LOGIN
-    if (profile?.role === "admin") {
-      await supabase.auth.signOut(); // Sign them out immediately for security
-      return { error: "Admins must use the dedicated Admin Portal at /admin/login" };
+    if (!data.email || !data.password) {
+      return { error: "Email and password are required." };
     }
 
-    // ✅ Route other users to their specific dashboards
-    if (profile?.role === "fleet_company") {
-      redirect("/dashboard/fleet");
-    }
-  }
+    const { error, data: authData } = await supabase.auth.signInWithPassword(data);
 
-  redirect("/dashboard");
+    if (error) {
+      console.error("🔴 Auth error:", error.message);
+      return { error: error.message };
+    }
+
+    if (authData.user) {
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", authData.user.id)
+        .maybeSingle();
+
+      if (profileError) {
+        console.error("🔴 Profile fetch error:", profileError);
+        return { error: "Failed to verify user role. Check Supabase logs." };
+      }
+
+      const detectedRole = profile?.role || authData.user.user_metadata?.role || "customer";
+      console.log("🟢 User role detected:", detectedRole);
+
+      if (detectedRole === "admin") {
+        await supabase.auth.signOut();
+        return { error: "Admins must use the dedicated Admin Portal at /admin" };
+      }
+
+      const roleRoutes: Record<string, string> = {
+        fleet_company: "/dashboard/fleet",
+        equipment_owner: "/dashboard/equipment-owner",
+        rental_customer: "/dashboard/rental-customer",
+        equipment_driver: "/dashboard/equipment-driver", // ✅ ADDED: Equipment Driver route
+        supplier: "/dashboard/supplier",
+        driver: "/dashboard/driver",
+      };
+
+      const targetRoute = roleRoutes[detectedRole] || "/dashboard/customer";
+      console.log("🟢 Returning redirect URL:", targetRoute);
+      
+      return { success: true, redirectUrl: targetRoute };
+    }
+
+    return { success: true, redirectUrl: "/dashboard/customer" };
+  } catch (err: any) {
+    // ✅ CRITICAL SAFETY NET: Catch ANY unexpected server crashes and return them safely
+    console.error("🔴🔴🔴 CRITICAL LOGIN CRASH:", err);
+    return { error: "A server error occurred: " + (err.message || "Unknown error") };
+  }
 }
 
 // ============================================
@@ -53,6 +81,10 @@ export async function signup(formData: FormData) {
   const password = formData.get("password") as string;
   const fullName = formData.get("full_name") as string;
   const role = (formData.get("role") as string) || "customer";
+
+  if (!email || !password || !fullName) {
+    return { error: "All fields are required." };
+  }
 
   const { data: authData, error } = await supabase.auth.signUp({
     email,
@@ -69,11 +101,11 @@ export async function signup(formData: FormData) {
     return { error: error.message };
   }
 
-  redirect("/dashboard");
+  redirect("/login");
 }
 
 // ============================================
-//  LOGOUT (Sign Out)
+// 🚪 LOGOUT (Sign Out)
 // ============================================
 export async function logout() {
   const supabase = await createClient();
@@ -107,7 +139,7 @@ export async function updateProfile(formData: FormData) {
     .eq("id", user.id);
 
   if (updateError) {
-    console.error("Profile update error:", updateError);
+    console.error("❌ Profile update error:", updateError);
     return { error: "Failed to update profile. Please try again." };
   }
 
@@ -122,17 +154,19 @@ export async function initiateAdminLogin(formData: FormData) {
   const email = formData.get("email") as string;
   const password = formData.get("password") as string;
 
-  // 1. Attempt to sign in with password
+  if (!email || !password) {
+    return { error: "Email and password are required." };
+  }
+
   const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
     email,
     password,
   });
 
   if (authError || !authData.user) {
-    return { error: "Invalid email or password" };
+    return { error: "Invalid email or password." };
   }
 
-  // 2. Check if the user is actually an admin AND get their totp_secret
   const { data: profile, error: profileError } = await supabase
     .from("profiles")
     .select("role, totp_secret") 
@@ -144,9 +178,7 @@ export async function initiateAdminLogin(formData: FormData) {
     return { error: "Access denied. Admin privileges required." };
   }
 
-  // 3. Check if TOTP is set up
   if (!profile.totp_secret) {
-    // Generate new TOTP secret
     const totp = new TOTP({
       issuer: "EWA Logistics",
       label: `EWA Admin (${email})`,
@@ -157,14 +189,13 @@ export async function initiateAdminLogin(formData: FormData) {
 
     const secret = totp.secret.base32;
 
-    // Save secret to database
     const { error: updateError } = await supabase
       .from("profiles")
       .update({ totp_secret: secret })
       .eq("id", authData.user.id);
 
     if (updateError) {
-      console.error("Failed to save TOTP secret:", updateError);
+      console.error("❌ Failed to save TOTP secret:", updateError);
       return { error: "Failed to setup 2FA. Please try again." };
     }
 
@@ -191,7 +222,6 @@ export async function verifyAdmin2FA(otpCode: string) {
     return { error: "Session expired. Please log in again." };
   }
 
-  // Get TOTP secret from database
   const { data: profile } = await supabase
     .from("profiles")
     .select("totp_secret")
@@ -228,13 +258,15 @@ export async function unlockAdminSession(formData: FormData) {
   const password = formData.get("password") as string;
   const otpCode = formData.get("otpCode") as string;
 
-  // 1. Get current user email to re-authenticate
+  if (!password || !otpCode) {
+    return { error: "Password and 2FA code are required." };
+  }
+
   const { data: { user }, error: userError } = await supabase.auth.getUser();
   if (userError || !user || !user.email) {
     return { error: "Session expired. Please log in again." };
   }
 
-  // 2. Verify password by attempting to sign in (this securely refreshes the session)
   const { error: authError } = await supabase.auth.signInWithPassword({
     email: user.email,
     password,
@@ -244,7 +276,6 @@ export async function unlockAdminSession(formData: FormData) {
     return { error: "Invalid password." };
   }
 
-  // 3. Verify 2FA code
   const { data: profile } = await supabase
     .from("profiles")
     .select("totp_secret")
@@ -280,10 +311,9 @@ export async function resetPassword(formData: FormData) {
   const email = formData.get("email") as string;
 
   if (!email) {
-    return { error: "Email is required" };
+    return { error: "Email is required." };
   }
 
-  // ✅ Uses NEXT_PUBLIC_APP_URL to match your .env.local
   const redirectTo = `${process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'}/update-password`;
 
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
@@ -291,7 +321,7 @@ export async function resetPassword(formData: FormData) {
   });
 
   if (error) {
-    console.error("Reset password error:", error);
+    console.error("❌ Reset password error:", error);
     return { error: "Failed to send reset email. Please try again." };
   }
 
@@ -307,12 +337,16 @@ export async function updatePassword(formData: FormData) {
   const newPassword = formData.get("newPassword") as string;
   const confirmPassword = formData.get("confirmPassword") as string;
 
+  if (!newPassword || !confirmPassword) {
+    return { error: "All password fields are required." };
+  }
+
   if (newPassword !== confirmPassword) {
-    return { error: "Passwords do not match" };
+    return { error: "Passwords do not match." };
   }
 
   if (newPassword.length < 6) {
-    return { error: "Password must be at least 6 characters" };
+    return { error: "Password must be at least 6 characters." };
   }
 
   const { error } = await supabase.auth.updateUser({
@@ -320,7 +354,7 @@ export async function updatePassword(formData: FormData) {
   });
 
   if (error) {
-    console.error("Update password error:", error);
+    console.error("❌ Update password error:", error);
     return { error: "Failed to update password. Please try again." };
   }
 

@@ -38,6 +38,7 @@ export default function SupplierMaterialsPage() {
   const [filterStatus, setFilterStatus] = useState<"all" | "approved" | "pending" | "rejected">("all");
   
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const supabase = createClient();
 
@@ -134,10 +135,53 @@ export default function SupplierMaterialsPage() {
     }
   };
 
+  // ✅ NEW: Compress image before upload to prevent mobile network timeouts
+  const compressImage = async (file: File, maxWidth = 1920, quality = 0.7): Promise<File> => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.readAsDataURL(file);
+      reader.onload = (event) => {
+        const img = new Image();
+        img.src = event.target?.result as string;
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+          
+          if (width > maxWidth) {
+            height = Math.round((height * maxWidth) / width);
+            width = maxWidth;
+          }
+          
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(img, 0, 0, width, height);
+          
+          canvas.toBlob((blob) => {
+            if (blob) {
+              resolve(new File([blob], file.name.replace(/\.[^/.]+$/, ".jpg"), {
+                type: 'image/jpeg',
+                lastModified: Date.now(),
+              }));
+            } else {
+              resolve(file);
+            }
+          }, 'image/jpeg', quality);
+        };
+        img.onerror = () => resolve(file);
+      };
+      reader.onerror = () => resolve(file);
+    });
+  };
+
+  // ✅ UPDATED: Added compression and retry logic for mobile networks
   const uploadImageToSupabase = async (file: File, materialId?: string): Promise<string | null> => {
     if (!file) return null;
 
     setIsUploading(true);
+    setUploadProgress(10);
+    
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
@@ -145,38 +189,62 @@ export default function SupplierMaterialsPage() {
         return null;
       }
 
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${user.id}/${materialId || Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-      const filePath = `materials/${fileName}`;
+      // 1. Compress the image (reduces 5MB to ~300KB, preventing mobile timeouts)
+      setUploadProgress(30);
+      const compressedFile = await compressImage(file, 1920, 0.7);
+      setUploadProgress(50);
 
-      const { data: uploadData, error: uploadError } = await supabase.storage
-        .from('material-images')
-        .upload(filePath, file, { 
-          cacheControl: '3600',
-          upsert: false 
-        });
+      // 2. Retry logic for flaky mobile connections
+      const maxRetries = 3;
+      let lastError;
+      
+      for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+          setUploadProgress(50 + (attempt * 15));
+          const fileExt = compressedFile.name.split('.').pop() || 'jpg';
+          const fileName = `${user.id}/${materialId || Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
+          const filePath = `materials/${fileName}`;
 
-      if (uploadError) {
-        console.error('Upload error:', uploadError);
-        throw uploadError;
+          const { data: uploadData, error: uploadError } = await supabase.storage
+            .from('material-images')
+            .upload(filePath, compressedFile, { 
+              cacheControl: '3600',
+              upsert: false 
+            });
+
+          if (uploadError) throw uploadError;
+
+          setUploadProgress(100);
+          const { data: { publicUrl } } = supabase.storage
+            .from('material-images')
+            .getPublicUrl(filePath);
+
+          return publicUrl;
+          
+        } catch (error: any) {
+          lastError = error;
+          console.warn(`Upload attempt ${attempt} failed:`, error.message);
+          
+          // Wait before retry (exponential backoff)
+          if (attempt < maxRetries) {
+            await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+          }
+        }
       }
-
-      const { data: { publicUrl } } = supabase.storage
-        .from('material-images')
-        .getPublicUrl(filePath);
-
-      return publicUrl;
+      
+      throw lastError;
       
     } catch (error: any) {
       console.error('Upload failed:', error);
       addToast({ 
         type: "error", 
         title: "Upload Failed", 
-        message: error.message || "Failed to upload image. Make sure the storage bucket exists and is public." 
+        message: "Network error during upload. Please check your connection and try again." 
       });
       return null;
     } finally {
       setIsUploading(false);
+      setTimeout(() => setUploadProgress(0), 1000);
     }
   };
 
@@ -194,6 +262,7 @@ export default function SupplierMaterialsPage() {
     if (selectedFile) {
       const uploadedUrl = await uploadImageToSupabase(selectedFile);
       if (uploadedUrl) imageUrl = uploadedUrl;
+      else return; // Stop if upload failed
     }
 
     const { error } = await supabase
@@ -233,6 +302,7 @@ export default function SupplierMaterialsPage() {
     if (selectedFile) {
       const uploadedUrl = await uploadImageToSupabase(selectedFile, selectedMaterial.id);
       if (uploadedUrl) imageUrl = uploadedUrl;
+      else return; // Stop if upload failed
     }
 
     const { error } = await supabase
@@ -516,7 +586,7 @@ export default function SupplierMaterialsPage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setShowAddModal(false)}
+              onClick={() => !isUploading && setShowAddModal(false)}
               className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
             />
             <motion.div
@@ -530,7 +600,7 @@ export default function SupplierMaterialsPage() {
                   <h3 className="text-xl font-bold flex items-center gap-2">
                     <Plus className="w-6 h-6 text-orange-500" /> Add New Material
                   </h3>
-                  <button onClick={() => setShowAddModal(false)} className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer">
+                  <button onClick={() => setShowAddModal(false)} disabled={isUploading} className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer disabled:opacity-50">
                     <X className="w-5 h-5" />
                   </button>
                 </div>
@@ -544,6 +614,7 @@ export default function SupplierMaterialsPage() {
                       onChange={(e) => setFormData({...formData, name: e.target.value})}
                       className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                       placeholder="e.g. Sharp Sand"
+                      disabled={isUploading}
                     />
                   </div>
 
@@ -555,10 +626,10 @@ export default function SupplierMaterialsPage() {
                       onChange={(e) => setFormData({...formData, description: e.target.value})}
                       className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all resize-none"
                       placeholder="Brief description of your material..."
+                      disabled={isUploading}
                     />
                   </div>
 
-                  {/* ✅ NEW: Location Fields */}
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium mb-1.5">Town / City</label>
@@ -568,6 +639,7 @@ export default function SupplierMaterialsPage() {
                         onChange={(e) => setFormData({...formData, town: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                         placeholder="e.g. Ikeja"
+                        disabled={isUploading}
                       />
                     </div>
                     <div>
@@ -578,6 +650,7 @@ export default function SupplierMaterialsPage() {
                         onChange={(e) => setFormData({...formData, lga: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                         placeholder="e.g. Lagos Mainland"
+                        disabled={isUploading}
                       />
                     </div>
                   </div>
@@ -591,6 +664,7 @@ export default function SupplierMaterialsPage() {
                         onChange={(e) => setFormData({...formData, price_per_ton: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                         placeholder="15000"
+                        disabled={isUploading}
                       />
                     </div>
                     <div>
@@ -599,6 +673,7 @@ export default function SupplierMaterialsPage() {
                         value={formData.unit}
                         onChange={(e) => setFormData({...formData, unit: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
+                        disabled={isUploading}
                       >
                         <option value="tons">Tons</option>
                         <option value="kg">Kilograms</option>
@@ -621,7 +696,8 @@ export default function SupplierMaterialsPage() {
                               setSelectedFile(null);
                               if (fileInputRef.current) fileInputRef.current.value = "";
                             }}
-                            className="absolute top-2 right-2 p-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors cursor-pointer"
+                            disabled={isUploading}
+                            className="absolute top-2 right-2 p-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors cursor-pointer disabled:opacity-50"
                           >
                             <X className="w-4 h-4" />
                           </button>
@@ -629,13 +705,28 @@ export default function SupplierMaterialsPage() {
                       )}
                       
                       <div
-                        onClick={() => fileInputRef.current?.click()}
-                        className="border-2 border-dashed border-border rounded-xl p-6 text-center hover:border-orange-500/50 transition-colors cursor-pointer"
+                        onClick={() => !isUploading && fileInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors cursor-pointer ${
+                          isUploading ? "border-muted-foreground/20 bg-muted/10 cursor-not-allowed" : "border-border hover:border-orange-500/50"
+                        }`}
                       >
-                        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
-                        <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
-                        <p className="text-sm font-medium text-foreground">Click to upload image</p>
-                        <p className="text-xs text-muted-foreground mt-1">PNG, JPG up to 5MB</p>
+                        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" disabled={isUploading} />
+                        {isUploading ? (
+                          <div className="flex flex-col items-center">
+                            <Loader2 className="w-8 h-8 animate-spin text-orange-500 mb-2" />
+                            <p className="text-sm font-medium text-foreground">Compressing & Uploading...</p>
+                            <div className="w-full bg-muted rounded-full h-2 mt-3">
+                              <div className="bg-orange-500 h-2 rounded-full transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-1">{uploadProgress}%</p>
+                          </div>
+                        ) : (
+                          <>
+                            <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
+                            <p className="text-sm font-medium text-foreground">Click to upload image</p>
+                            <p className="text-xs text-muted-foreground mt-1">PNG, JPG up to 5MB (Auto-compressed for mobile)</p>
+                          </>
+                        )}
                       </div>
 
                       <div className="relative">
@@ -649,7 +740,7 @@ export default function SupplierMaterialsPage() {
                             onChange={(e) => setFormData({...formData, image_url: e.target.value})}
                             className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                             placeholder="https://example.com/image.jpg"
-                            disabled={!!selectedFile}
+                            disabled={!!selectedFile || isUploading}
                           />
                         </div>
                       </div>
@@ -658,15 +749,19 @@ export default function SupplierMaterialsPage() {
                 </div>
 
                 <div className="flex gap-3 mt-6">
-                  <button onClick={() => setShowAddModal(false)} className="flex-1 py-3 border border-border rounded-xl font-medium hover:bg-muted transition-colors cursor-pointer">
+                  <button 
+                    onClick={() => setShowAddModal(false)} 
+                    disabled={isUploading}
+                    className="flex-1 py-3 border border-border rounded-xl font-medium hover:bg-muted transition-colors cursor-pointer disabled:opacity-50"
+                  >
                     Cancel
                   </button>
                   <button
                     onClick={handleAddMaterial}
-                    disabled={isUploading}
+                    disabled={isUploading || !formData.name || !formData.price_per_ton}
                     className="flex-1 py-3 bg-orange-500 text-white rounded-xl font-bold hover:bg-orange-600 transition-colors cursor-pointer shadow-lg shadow-orange-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
-                    {isUploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Uploading...</> : "Submit for Approval"}
+                    {isUploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Processing...</> : "Submit for Approval"}
                   </button>
                 </div>
               </div>
@@ -683,7 +778,7 @@ export default function SupplierMaterialsPage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setShowEditModal(false)}
+              onClick={() => !isUploading && setShowEditModal(false)}
               className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
             />
             <motion.div
@@ -697,7 +792,7 @@ export default function SupplierMaterialsPage() {
                   <h3 className="text-xl font-bold flex items-center gap-2">
                     <Edit2 className="w-6 h-6 text-orange-500" /> Edit Material
                   </h3>
-                  <button onClick={() => setShowEditModal(false)} className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer">
+                  <button onClick={() => setShowEditModal(false)} disabled={isUploading} className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer disabled:opacity-50">
                     <X className="w-5 h-5" />
                   </button>
                 </div>
@@ -710,6 +805,7 @@ export default function SupplierMaterialsPage() {
                       value={formData.name}
                       onChange={(e) => setFormData({...formData, name: e.target.value})}
                       className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
+                      disabled={isUploading}
                     />
                   </div>
 
@@ -720,10 +816,10 @@ export default function SupplierMaterialsPage() {
                       value={formData.description}
                       onChange={(e) => setFormData({...formData, description: e.target.value})}
                       className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all resize-none"
+                      disabled={isUploading}
                     />
                   </div>
 
-                  {/* ✅ NEW: Location Fields in Edit */}
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium mb-1.5">Town / City</label>
@@ -732,6 +828,7 @@ export default function SupplierMaterialsPage() {
                         value={formData.town}
                         onChange={(e) => setFormData({...formData, town: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
+                        disabled={isUploading}
                       />
                     </div>
                     <div>
@@ -741,6 +838,7 @@ export default function SupplierMaterialsPage() {
                         value={formData.lga}
                         onChange={(e) => setFormData({...formData, lga: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
+                        disabled={isUploading}
                       />
                     </div>
                   </div>
@@ -753,6 +851,7 @@ export default function SupplierMaterialsPage() {
                         value={formData.price_per_ton}
                         onChange={(e) => setFormData({...formData, price_per_ton: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
+                        disabled={isUploading}
                       />
                     </div>
                     <div>
@@ -761,6 +860,7 @@ export default function SupplierMaterialsPage() {
                         value={formData.unit}
                         onChange={(e) => setFormData({...formData, unit: e.target.value})}
                         className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
+                        disabled={isUploading}
                       >
                         <option value="tons">Tons</option>
                         <option value="kg">Kilograms</option>
@@ -783,7 +883,8 @@ export default function SupplierMaterialsPage() {
                               setSelectedFile(null);
                               if (fileInputRef.current) fileInputRef.current.value = "";
                             }}
-                            className="absolute top-2 right-2 p-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors cursor-pointer"
+                            disabled={isUploading}
+                            className="absolute top-2 right-2 p-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors cursor-pointer disabled:opacity-50"
                           >
                             <X className="w-4 h-4" />
                           </button>
@@ -791,13 +892,28 @@ export default function SupplierMaterialsPage() {
                       )}
                       
                       <div
-                        onClick={() => fileInputRef.current?.click()}
-                        className="border-2 border-dashed border-border rounded-xl p-6 text-center hover:border-orange-500/50 transition-colors cursor-pointer"
+                        onClick={() => !isUploading && fileInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors cursor-pointer ${
+                          isUploading ? "border-muted-foreground/20 bg-muted/10 cursor-not-allowed" : "border-border hover:border-orange-500/50"
+                        }`}
                       >
-                        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
-                        <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
-                        <p className="text-sm font-medium text-foreground">Click to upload new image</p>
-                        <p className="text-xs text-muted-foreground mt-1">PNG, JPG up to 5MB</p>
+                        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" disabled={isUploading} />
+                        {isUploading ? (
+                          <div className="flex flex-col items-center">
+                            <Loader2 className="w-8 h-8 animate-spin text-orange-500 mb-2" />
+                            <p className="text-sm font-medium text-foreground">Compressing & Uploading...</p>
+                            <div className="w-full bg-muted rounded-full h-2 mt-3">
+                              <div className="bg-orange-500 h-2 rounded-full transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-1">{uploadProgress}%</p>
+                          </div>
+                        ) : (
+                          <>
+                            <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
+                            <p className="text-sm font-medium text-foreground">Click to upload new image</p>
+                            <p className="text-xs text-muted-foreground mt-1">PNG, JPG up to 5MB (Auto-compressed for mobile)</p>
+                          </>
+                        )}
                       </div>
 
                       <div className="relative">
@@ -811,7 +927,7 @@ export default function SupplierMaterialsPage() {
                             onChange={(e) => setFormData({...formData, image_url: e.target.value})}
                             className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                             placeholder="https://example.com/image.jpg"
-                            disabled={!!selectedFile}
+                            disabled={!!selectedFile || isUploading}
                           />
                         </div>
                       </div>
@@ -820,15 +936,19 @@ export default function SupplierMaterialsPage() {
                 </div>
 
                 <div className="flex gap-3 mt-6">
-                  <button onClick={() => setShowEditModal(false)} className="flex-1 py-3 border border-border rounded-xl font-medium hover:bg-muted transition-colors cursor-pointer">
+                  <button 
+                    onClick={() => setShowEditModal(false)} 
+                    disabled={isUploading}
+                    className="flex-1 py-3 border border-border rounded-xl font-medium hover:bg-muted transition-colors cursor-pointer disabled:opacity-50"
+                  >
                     Cancel
                   </button>
                   <button
                     onClick={handleEditMaterial}
-                    disabled={isUploading}
+                    disabled={isUploading || !formData.name || !formData.price_per_ton}
                     className="flex-1 py-3 bg-orange-500 text-white rounded-xl font-bold hover:bg-orange-600 transition-colors cursor-pointer shadow-lg shadow-orange-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
-                    {isUploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving...</> : "Submit Changes"}
+                    {isUploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Processing...</> : "Submit Changes"}
                   </button>
                 </div>
               </div>

@@ -15,7 +15,9 @@ import {
   Moon,
   Users,
   Loader2,
-  X
+  X,
+  Wrench,
+  Calendar // ✅ ADDED: Calendar icon for Rental Customer
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -43,7 +45,6 @@ const roleMenus: Record<string, { name: string; icon: any; href: string }[]> = {
     { name: "Earnings", icon: CreditCard, href: "/dashboard/driver" },
     { name: "Settings", icon: Settings, href: "/dashboard/settings" },
   ],
-  // ✅ FIXED: Use ?tab= query parameters instead of # hashes for reliable tab switching
   fleet_company: [
     { name: "Dashboard", icon: LayoutDashboard, href: "/dashboard/fleet" },
     { name: "My Fleet", icon: Truck, href: "/dashboard/fleet?tab=fleet" },
@@ -51,10 +52,24 @@ const roleMenus: Record<string, { name: string; icon: any; href: string }[]> = {
     { name: "Earnings", icon: CreditCard, href: "/dashboard/fleet?tab=earnings" },
     { name: "Settings", icon: Settings, href: "/dashboard/fleet?tab=settings" },
   ],
+  // ✅ NEW: Dedicated sidebar for Equipment Owners
+  equipment_owner: [
+    { name: "Dashboard", icon: LayoutDashboard, href: "/dashboard/equipment-owner" },
+    { name: "My Equipment", icon: Wrench, href: "/dashboard/equipment-owner" },
+    { name: "Settings", icon: Settings, href: "/dashboard/settings" },
+  ],
+  // ✅ NEW: Dedicated sidebar for Rental Customers (keeps them separate from marketplace customers)
+  rental_customer: [
+    { name: "Dashboard", icon: LayoutDashboard, href: "/dashboard/rental-customer" },
+    { name: "My Rentals", icon: Calendar, href: "/dashboard/rental-customer" },
+    { name: "Truck Bookings", icon: Truck, href: "/dashboard/rental-customer" },
+    { name: "Settings", icon: Settings, href: "/dashboard/settings" },
+  ],
   admin: [
     { name: "Overview", icon: LayoutDashboard, href: "/admin" },
     { name: "Users", icon: Users, href: "/admin?tab=users" },
     { name: "Orders", icon: Package, href: "/admin?tab=orders" },
+    { name: "Equipment", icon: Wrench, href: "/admin?tab=equipment" },
     { name: "Settings", icon: Settings, href: "/admin?tab=settings" },
   ],
 };
@@ -156,7 +171,7 @@ export default function DashboardLayout({
         {/* Dynamic Menu Items */}
         <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1 custom-scrollbar min-h-0">
           {menuItems.map((item) => {
-            // ✅ FIXED: Split the href to ignore query params when checking if the path is active
+            // ✅ Split the href to ignore query params when checking if the path is active
             const itemPath = item.href.split('?')[0];
             const isActive = pathname === itemPath || (itemPath !== "/dashboard/customer" && pathname.startsWith(itemPath));
             

@@ -1,7 +1,11 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { ArrowLeft, Package, MapPin, Clock, CheckCircle, Truck, DollarSign, User, Phone, AlertCircle, Calendar, CreditCard, Navigation } from "lucide-react";
+import { 
+  ArrowLeft, Package, MapPin, Clock, CheckCircle, Truck, 
+  DollarSign, User, Phone, AlertCircle, Calendar, 
+  Building2, Copy, AlertTriangle, Navigation 
+} from "lucide-react";
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter, useParams } from "next/navigation";
@@ -10,7 +14,6 @@ import { getOrderById, supplierAcceptOrder, supplierUseOwnDriver } from "@/app/a
 import { useToast } from "@/components/providers/toast-provider";
 import DashboardLayout from "@/components/dashboard-layout";
 import MagneticButton from "@/components/magnetic-button";
-// ✅ ADDED: Import the Live GPS Sharing component
 import DriverLocationShare from "@/components/driver-location-share";
 
 export default function OrderDetailPage() {
@@ -25,6 +28,7 @@ export default function OrderDetailPage() {
   const [isAssigningDriver, setIsAssigningDriver] = useState(false);
   const [materialPrice, setMaterialPrice] = useState("");
   const [showDriverForm, setShowDriverForm] = useState(false);
+  const [copied, setCopied] = useState(false);
   
   const [driverData, setDriverData] = useState({ 
     driver_name: "", 
@@ -97,6 +101,12 @@ export default function OrderDetailPage() {
     }
   };
 
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   const getStatusColor = (status: string) => {
     const colors: Record<string, string> = {
       pending_supplier_acceptance: "bg-yellow-500/10 text-yellow-600 border-yellow-500/30",
@@ -158,7 +168,7 @@ export default function OrderDetailPage() {
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass p-8 rounded-3xl border border-border mb-6">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
               <div>
-                <h1 className="text-3xl font-bold mb-2">Order #{order.id.slice(0, 8)}</h1>
+                <h1 className="text-3xl font-bold mb-2">Order #{order.id.slice(0, 8).toUpperCase()}</h1>
                 <div className="flex items-center gap-3 flex-wrap">
                   <span className={`px-4 py-1.5 rounded-full text-sm font-medium border ${getStatusColor(order.status)}`}>{getStatusLabel(order.status)}</span>
                   <span className="text-sm text-muted-foreground flex items-center gap-1"><Calendar className="w-4 h-4" />{new Date(order.created_at).toLocaleDateString()}</span>
@@ -203,7 +213,7 @@ export default function OrderDetailPage() {
                 <AlertCircle className="w-6 h-6 text-orange-500 flex-shrink-0 mt-1" />
                 <div>
                   <h2 className="text-2xl font-bold mb-2">No EWA Driver Available</h2>
-                  <p className="text-muted-foreground">No EWA driver was assigned within 30 minutes. You can now assign your own driver to complete this delivery.</p>
+                  <p className="text-muted-foreground">No EWA driver was assigned within the time limit. You can now assign your own driver to complete this delivery.</p>
                 </div>
               </div>
               <MagneticButton onClick={() => setShowDriverForm(true)} className="px-8 py-4 bg-gradient-to-r from-orange-500 to-red-600 text-white font-semibold rounded-xl hover:opacity-90 transition-opacity">Use My Driver</MagneticButton>
@@ -229,26 +239,38 @@ export default function OrderDetailPage() {
                   />
                 </div>
 
-                <div className="p-5 bg-blue-500/5 border border-blue-500/20 rounded-xl mt-4">
-                  <h4 className="font-semibold text-blue-600 mb-3 flex items-center gap-2">
-                    <CreditCard className="w-5 h-5" /> Customer Payment Instructions
+                {/* ✅ UPDATED: Correct EWA Zenith Bank Details */}
+                <div className="p-5 bg-orange-500/5 border border-orange-500/20 rounded-xl mt-4">
+                  <h4 className="font-semibold text-orange-600 dark:text-orange-400 mb-3 flex items-center gap-2">
+                    <Building2 className="w-5 h-5" /> Customer Payment Instructions
                   </h4>
                   <p className="text-sm text-muted-foreground mb-4">
-                    Once you assign the driver, the customer will be prompted to pay the delivery fee to the following account:
+                    Once you assign the driver, the customer will be prompted to pay the delivery fee via direct bank transfer to:
                   </p>
-                  <div className="space-y-3 text-sm bg-background/50 p-4 rounded-lg">
+                  <div className="space-y-3 text-sm bg-background/50 p-4 rounded-lg border border-border">
                     <div className="flex justify-between items-center">
                       <span className="text-muted-foreground">Account Number:</span> 
-                      <span className="font-mono font-bold text-lg">1234567890</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-lg text-orange-600 select-all">1312736500</span>
+                        <button onClick={() => copyToClipboard("1312736500")} className="p-1 hover:bg-muted rounded transition-colors" title="Copy">
+                          {copied ? <CheckCircle className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
+                        </button>
+                      </div>
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="text-muted-foreground">Account Name:</span> 
-                      <span className="font-medium">EWA Logistics Escrow</span>
+                      <span className="font-medium select-all">EWA LOGISTICS LIMITED</span>
                     </div>
                     <div className="flex justify-between items-center">
-                      <span className="text-muted-foreground">Bank:</span> 
-                      <span className="font-medium">Opay / Moniepoint</span>
+                      <span className="text-muted-foreground">Bank Name:</span> 
+                      <span className="font-medium select-all">Zenith Bank</span>
                     </div>
+                  </div>
+                  <div className="mt-3 flex items-start gap-2 bg-yellow-500/10 p-3 rounded-lg">
+                    <AlertTriangle className="w-4 h-4 text-yellow-600 flex-shrink-0 mt-0.5" />
+                    <p className="text-xs text-yellow-700 dark:text-yellow-400">
+                      <strong>Important:</strong> The customer must use their Order ID (<span className="font-mono font-bold">{order.id.slice(0, 8).toUpperCase()}</span>) as the payment narration/reference.
+                    </p>
                   </div>
                 </div>
 
@@ -272,7 +294,6 @@ export default function OrderDetailPage() {
                 {order.delivery_fee && <div><label className="text-sm text-muted-foreground mb-1 block">Delivery Fee</label><div className="flex items-center gap-2"><DollarSign className="w-5 h-5 text-green-500" /><span className="font-medium">₦{order.delivery_fee.toLocaleString()}</span></div></div>}
               </div>
 
-              {/* ✅ ADDED: Live GPS Tracking for Supplier's Own Driver */}
               {["pending_delivery_payment", "supplier_driver_assigned", "loading", "in_transit"].includes(order.status) && (
                 <div className="mt-8 pt-8 border-t border-border">
                   <h3 className="text-lg font-bold mb-3 flex items-center gap-2">

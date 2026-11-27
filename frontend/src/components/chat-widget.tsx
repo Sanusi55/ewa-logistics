@@ -26,7 +26,6 @@ export default function ChatWidget() {
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // ✅ FIXED: Strictly synchronous useEffect. No async, no returned Promises.
   useEffect(() => {
     if (messagesEndRef.current) {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
@@ -41,7 +40,6 @@ export default function ChatWidget() {
     setInput("");
     setIsTyping(true);
 
-    // Mock bot response delay
     setTimeout(() => {
       const randomResponse = botResponses[Math.floor(Math.random() * botResponses.length)];
       setMessages(prev => [...prev, { id: (Date.now() + 1).toString(), text: randomResponse, sender: "bot", timestamp: new Date() }]);
@@ -58,12 +56,12 @@ export default function ChatWidget() {
 
   return (
     <>
-      {/* 💬 Floating Chat Button */}
+      {/* 💬 Chat Button — STAYS AT THE VERY BOTTOM (bottom-6) */}
       <motion.button
-        whileHover={{ scale: 1.05 }}
+        whileHover={{ scale: 1.08 }}
         whileTap={{ scale: 0.95 }}
         onClick={() => setIsOpen(!isOpen)}
-        className="fixed bottom-6 right-6 z-50 p-4 bg-primary text-primary-foreground rounded-full shadow-lg hover:shadow-xl transition-all cursor-pointer group"
+        className="fixed bottom-6 right-6 z-50 flex items-center gap-2 px-5 py-4 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-full shadow-2xl shadow-orange-500/40 hover:shadow-orange-500/60 transition-all cursor-pointer group border-2 border-white/20"
         aria-label={isOpen ? "Close chat" : "Open chat"}
       >
         <AnimatePresence mode="wait">
@@ -73,21 +71,26 @@ export default function ChatWidget() {
             animate={{ scale: 1, rotate: 0 }} 
             exit={{ scale: 0, rotate: 90 }}
             transition={{ duration: 0.2 }}
+            className="flex items-center justify-center"
           >
-            {isOpen ? <X size={24} /> : <MessageCircle size={24} />}
+            {isOpen ? <X size={22} strokeWidth={2.5} /> : <MessageCircle size={22} strokeWidth={2.5} />}
           </motion.div>
         </AnimatePresence>
-        {/* Pulse ring when closed */}
+        
+        <span className="hidden group-hover:inline-block text-sm font-bold whitespace-nowrap overflow-hidden transition-all">
+          Chat with us
+        </span>
+
         {!isOpen && (
           <motion.span 
-            className="absolute inset-0 rounded-full bg-primary/30"
-            animate={{ scale: [1, 1.5], opacity: [0.6, 0] }}
+            className="absolute inset-0 rounded-full bg-orange-500/40"
+            animate={{ scale: [1, 1.6], opacity: [0.5, 0] }}
             transition={{ repeat: Infinity, duration: 2 }}
           />
         )}
       </motion.button>
 
-      {/* 📱 Chat Panel */}
+      {/* 📱 Chat Panel — OPENS HIGH (bottom-44) so it sits ABOVE the cart, never covering it */}
       <AnimatePresence>
         {isOpen && (
           <motion.div
@@ -95,16 +98,16 @@ export default function ChatWidget() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
             transition={{ type: "spring", damping: 25, stiffness: 300 }}
-            className="fixed bottom-24 right-6 z-40 w-80 md:w-96 h-[480px] glass rounded-2xl shadow-2xl border border-border flex flex-col overflow-hidden"
+            className="fixed bottom-44 right-6 z-40 w-80 md:w-96 h-[480px] max-h-[70vh] glass rounded-2xl shadow-2xl border border-border flex flex-col overflow-hidden"
           >
             {/* Header */}
-            <div className="p-4 border-b border-border bg-gradient-to-r from-primary/10 to-transparent flex items-center gap-3">
-              <div className="p-2 bg-primary/20 rounded-full relative">
-                <Bot className="w-5 h-5 text-primary" />
+            <div className="p-4 border-b border-border bg-gradient-to-r from-orange-500/10 to-red-500/5 flex items-center gap-3">
+              <div className="p-2 bg-orange-500/20 rounded-full relative">
+                <Bot className="w-5 h-5 text-orange-500" />
                 <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-green-500 rounded-full border-2 border-background" />
               </div>
               <div>
-                <h3 className="font-semibold text-sm flex items-center gap-1.5">
+                <h3 className="font-bold text-sm flex items-center gap-1.5">
                   EWA Support <Sparkles className="w-3.5 h-3.5 text-yellow-500" />
                 </h3>
                 <p className="text-xs text-muted-foreground">Typically replies instantly</p>
@@ -122,7 +125,7 @@ export default function ChatWidget() {
                 >
                   <div className={`max-w-[85%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
                     msg.sender === "user" 
-                      ? "bg-primary text-primary-foreground rounded-br-none" 
+                      ? "bg-orange-500 text-white rounded-br-none font-medium" 
                       : "bg-background text-foreground border border-border rounded-bl-none"
                   }`}>
                     {msg.text}
@@ -149,7 +152,7 @@ export default function ChatWidget() {
 
             {/* Input Area */}
             <div className="p-3 border-t border-border bg-background/80 backdrop-blur-md">
-              <div className="flex items-center gap-2 bg-muted/50 rounded-full px-4 py-2 border border-border focus-within:ring-2 ring-primary/50 transition-all">
+              <div className="flex items-center gap-2 bg-muted/50 rounded-full px-4 py-2 border border-border focus-within:ring-2 ring-orange-500/50 transition-all">
                 <input
                   type="text"
                   value={input}
@@ -161,7 +164,7 @@ export default function ChatWidget() {
                 <button 
                   onClick={handleSend} 
                   disabled={!input.trim()} 
-                  className="p-2 bg-primary text-primary-foreground rounded-full hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="p-2 bg-orange-500 text-white rounded-full hover:bg-orange-600 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Send size={16} />
                 </button>

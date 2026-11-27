@@ -86,7 +86,7 @@ async function sendNotification({
 }
 
 // ============================================
-//  CREATE ORDER (SECURED: Waits for Payment)
+// 📦 CREATE ORDER (SECURED: Waits for Payment)
 // ============================================
 export async function createOrder(orderData: {
   material_type: string;
@@ -145,38 +145,22 @@ export async function createOrder(orderData: {
       order_id: data.id,
       new_status: "pending_payment",
       changed_by: user.id,
-      notes: "Order created, awaiting payment",
+      notes: "Order created, awaiting bank transfer payment",
     });
 
-    // 📢 NOTIFY ADMIN & SUPPLIERS
+    // 📢 NOTIFY ADMIN (so they know to watch for the transfer)
     const { data: admins } = await supabase.from("profiles").select("id, email, full_name").eq("role", "admin");
     if (admins) {
       for (const admin of admins) {
         await sendNotification({
           userId: admin.id,
-          title: "New Order Placed",
-          message: `A new order for ${orderData.material_type} has been placed and is awaiting payment.`,
+          title: "New Order Awaiting Payment",
+          message: `A new order for ${orderData.material_type} (${orderData.tonnage} ${orderData.unit}) has been placed. Verify the bank transfer to activate it.`,
           type: "info",
-          emailSubject: "🔔 New Order Placed on EWA Logistics",
-          emailHtml: `<p>A new order for <strong>${orderData.material_type}</strong> (${orderData.tonnage} ${orderData.unit}) has been placed and is awaiting payment.</p>`,
+          emailSubject: "🔔 New Order Awaiting Payment Verification",
+          emailHtml: `<p>A new order for <strong>${orderData.material_type}</strong> (${orderData.tonnage} ${orderData.unit}) has been placed and is awaiting bank transfer payment.</p><p>Order ID: <strong>${data.id}</strong></p>`,
           userEmail: admin.email,
           link: "/admin?tab=orders",
-        });
-      }
-    }
-
-    const { data: suppliers } = await supabase.from("profiles").select("id, email, full_name").eq("role", "supplier");
-    if (suppliers) {
-      for (const supplier of suppliers) {
-        await sendNotification({
-          userId: supplier.id,
-          title: "New Order Available",
-          message: `A new order for ${orderData.material_type} is available.`,
-          type: "info",
-          emailSubject: "📦 New Order Available for Your Review",
-          emailHtml: `<p>A new order for <strong>${orderData.material_type}</strong> (${orderData.tonnage} ${orderData.unit}) is available in the system.</p>`,
-          userEmail: supplier.email,
-          link: "/dashboard/supplier?tab=orders",
         });
       }
     }
@@ -184,7 +168,7 @@ export async function createOrder(orderData: {
     return { 
       success: true, 
       order: data,
-      message: "Order created! Please proceed to payment." 
+      message: "Order created! Please proceed to payment via bank transfer." 
     };
   } catch (error: any) {
     console.error("❌ Create order exception:", error);
@@ -290,7 +274,7 @@ export async function getUserOrders(role: "customer" | "supplier" | "driver") {
         console.error("❌ Error fetching supplier's orders:", myOrdersError);
       }
 
-      // ✅ Get unassigned paid orders available for any supplier
+      // ✅ Get unassigned PAID orders available for any supplier
       const { data: availableOrders, error: availableError } = await supabase
         .from("orders")
         .select(`
@@ -413,7 +397,7 @@ export async function getOrderById(orderId: string) {
 }
 
 // ============================================
-// ✅ SUPPLIER ACCEPTS ORDER
+// ✅ SUPPLIER ACCEPTS ORDER (Creates "held" earnings)
 // ============================================
 export async function supplierAcceptOrder(orderId: string, materialPrice: number) {
   const supabase = await createClient();
@@ -427,18 +411,24 @@ export async function supplierAcceptOrder(orderId: string, materialPrice: number
 
     const { data: order, error: orderFetchError } = await supabase
       .from("orders")
-      .select("material_type, tonnage, unit, customer_id")
+      .select("material_type, tonnage, unit, customer_id, is_paid")
       .eq("id", orderId)
       .single();
 
+    // 🛡️ SECURITY: Supplier can only accept PAID orders
+    if (orderFetchError || !order) {
+      return { error: "Order not found" };
+    }
+    if (!order.is_paid) {
+      return { error: "Cannot accept order: customer payment not yet confirmed." };
+    }
+
     let supplier_commission = 0;
-    if (order) {
-      const isGranite = order.material_type.toLowerCase().includes("granite");
-      if (isGranite) {
-        supplier_commission = order.tonnage * 500;
-      } else {
-        supplier_commission = 5000;
-      }
+    const isGranite = order.material_type.toLowerCase().includes("granite");
+    if (isGranite) {
+      supplier_commission = order.tonnage * 500;
+    } else {
+      supplier_commission = 5000;
     }
 
     const { data, error } = await supabase
@@ -452,6 +442,7 @@ export async function supplierAcceptOrder(orderId: string, materialPrice: number
         updated_at: new Date().toISOString(),
       })
       .eq("id", orderId)
+      .eq("is_paid", true)
       .select()
       .single();
 
@@ -467,6 +458,17 @@ export async function supplierAcceptOrder(orderId: string, materialPrice: number
       changed_by: user.id,
       notes: "Supplier accepted order, driver search started",
     });
+
+    // ✅ NEW: Record held earnings immediately upon acceptance so supplier sees pending balance
+    const net_supplier_payout = Math.max(0, materialPrice - supplier_commission);
+    if (net_supplier_payout > 0) {
+      await supabase.from("supplier_earnings").insert({
+        user_id: user.id,
+        order_id: orderId,
+        amount: net_supplier_payout,
+        status: "held", // ✅ Held pending delivery confirmation
+      });
+    }
 
     if (order) {
       const { data: customer } = await supabase.from("profiles").select("email, full_name").eq("id", order.customer_id).single();
@@ -974,13 +976,13 @@ export async function confirmDriverDelivery(orderId: string, deliveryCode: strin
         user_id: order.driver_id,
         order_id: orderId,
         amount: net_driver_payout,
-        status: "pending",
+        status: "pending", // ✅ Pending until customer/admin confirms
       });
 
       if (earningsError) {
         console.error("❌ Failed to insert driver earnings:", earningsError);
       } else {
-        console.log("✅ Driver earnings inserted successfully:", net_driver_payout);
+        console.log("✅ Driver earnings inserted successfully as pending:", net_driver_payout);
       }
     }
 
@@ -1141,7 +1143,6 @@ export async function confirmCustomerDelivery(orderId: string) {
     const gross_supplier_amount = order.material_price || 0; 
     const net_supplier_payout = Math.max(0, gross_supplier_amount - supplier_commission);
     
-    // ✅ FIXED: Added missing driver payout calculations
     const gross_driver_amount = order.delivery_fee || 0;
     const net_driver_payout = Math.max(0, gross_driver_amount - driver_commission);
 
@@ -1178,28 +1179,36 @@ export async function confirmCustomerDelivery(orderId: string) {
       description: `Commission for Order ${orderId}`,
     });
 
+    // ✅ UPDATED: Change status from "held" to "available" instead of inserting a duplicate record
     if (net_supplier_payout > 0 && order.supplier_id) {
-      console.log("✅ Inserting supplier earnings:", net_supplier_payout);
-      const { error: earningsError } = await supabase.from("supplier_earnings").insert({
-        user_id: order.supplier_id,
-        order_id: orderId,
-        amount: net_supplier_payout,
-        status: "available",
-      });
+      const { error: earningsError } = await supabase
+        .from("supplier_earnings")
+        .update({ status: "available" })
+        .eq("order_id", orderId)
+        .eq("user_id", order.supplier_id);
+
       if (earningsError) {
-        console.error("❌ Failed to insert supplier earnings:", earningsError);
+        console.error("❌ Failed to update supplier earnings to available:", earningsError);
+      } else {
+        console.log("✅ Supplier earnings updated to available:", net_supplier_payout);
       }
     } else {
-      console.warn("⚠️ Supplier earnings NOT inserted. Reason: Payout <= 0 or no supplier_id");
+      console.warn("⚠️ Supplier earnings NOT updated. Reason: Payout <= 0 or no supplier_id");
     }
 
+    // ✅ UPDATED: Change status from "pending" to "available"
     if (net_driver_payout > 0 && order.driver_id) {
-      await supabase.from("driver_earnings").insert({
-        user_id: order.driver_id,
-        order_id: orderId,
-        amount: net_driver_payout,
-        status: "available",
-      });
+      const { error: driverEarningsError } = await supabase
+        .from("driver_earnings")
+        .update({ status: "available" })
+        .eq("order_id", orderId)
+        .eq("user_id", order.driver_id);
+
+      if (driverEarningsError) {
+        console.error("❌ Failed to update driver earnings to available:", driverEarningsError);
+      } else {
+        console.log("✅ Driver earnings updated to available:", net_driver_payout);
+      }
     }
 
     await supabase.from("order_status_history").insert({
@@ -1280,7 +1289,7 @@ export async function confirmCustomerDelivery(orderId: string) {
 }
 
 // ============================================
-// ✅ SUPPLIER CONFIRMS DELIVERY
+// ✅ SUPPLIER CONFIRMS DELIVERY (RELEASES ESCROW)
 // ============================================
 export async function confirmSupplierDelivery(orderId: string, deliveryCode: string) {
   const supabase = await createClient();
@@ -1311,7 +1320,6 @@ export async function confirmSupplierDelivery(orderId: string, deliveryCode: str
     const gross_supplier_amount = order.material_price || 0; 
     const net_supplier_payout = Math.max(0, gross_supplier_amount - supplier_commission);
     
-    // ✅ FIXED: Added missing driver payout calculations
     const gross_driver_amount = order.delivery_fee || 0;
     const net_driver_payout = Math.max(0, gross_driver_amount - driver_commission);
 
@@ -1348,28 +1356,36 @@ export async function confirmSupplierDelivery(orderId: string, deliveryCode: str
       description: `Commission & Service Charge for Order ${orderId}`,
     });
 
+    // ✅ UPDATED: Change status from "held" to "available" instead of inserting a duplicate record
     if (net_supplier_payout > 0 && order.supplier_id) {
-      console.log("✅ Inserting supplier earnings:", net_supplier_payout);
-      const { error: earningsError } = await supabase.from("supplier_earnings").insert({
-        user_id: order.supplier_id,
-        order_id: orderId,
-        amount: net_supplier_payout,
-        status: "available",
-      });
+      const { error: earningsError } = await supabase
+        .from("supplier_earnings")
+        .update({ status: "available" })
+        .eq("order_id", orderId)
+        .eq("user_id", order.supplier_id);
+
       if (earningsError) {
-        console.error("❌ Failed to insert supplier earnings:", earningsError);
+        console.error("❌ Failed to update supplier earnings to available:", earningsError);
+      } else {
+        console.log("✅ Supplier earnings updated to available:", net_supplier_payout);
       }
     } else {
-      console.warn("⚠️ Supplier earnings NOT inserted. Reason: Payout <= 0 or no supplier_id");
+      console.warn("⚠️ Supplier earnings NOT updated. Reason: Payout <= 0 or no supplier_id");
     }
 
+    // ✅ UPDATED: Change status from "pending" to "available"
     if (net_driver_payout > 0 && order.driver_id) {
-      await supabase.from("driver_earnings").insert({
-        user_id: order.driver_id,
-        order_id: orderId,
-        amount: net_driver_payout,
-        status: "available",
-      });
+      const { error: driverEarningsError } = await supabase
+        .from("driver_earnings")
+        .update({ status: "available" })
+        .eq("order_id", orderId)
+        .eq("user_id", order.driver_id);
+
+      if (driverEarningsError) {
+        console.error("❌ Failed to update driver earnings to available:", driverEarningsError);
+      } else {
+        console.log("✅ Driver earnings updated to available:", net_driver_payout);
+      }
     }
 
     await supabase.from("order_status_history").insert({
@@ -1418,35 +1434,33 @@ export async function confirmSupplierDelivery(orderId: string, deliveryCode: str
 }
 
 // ============================================
-// ✅ VERIFY PAYMENT & UPDATE ORDER STATUS (SECURED)
+// ✅ ADMIN CONFIRMS MANUAL BANK TRANSFER PAYMENT
+// (Replaces the old Flutterwave verifyPaymentAndUpdateOrder)
 // ============================================
-export async function verifyPaymentAndUpdateOrder(orderId: string, txRef: string) {
+export async function adminConfirmOrderPayment(orderId: string) {
   const supabase = await createClient();
   
   try {
-    // 🛡️ STEP 1: ACTUALLY VERIFY WITH FLUTTERWAVE API using tx_ref
-    const verifyUrl = `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${txRef}`;
-    
-    const verifyResponse = await fetch(verifyUrl, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${process.env.FLUTTERWAVE_SECRET_KEY}`,
-        "Content-Type": "application/json",
-      },
-    });
-    
-    const verifyData = await verifyResponse.json();
-    
-    // Check if Flutterwave says the transaction was truly successful
-    if (verifyData.status !== "success" || verifyData.data?.status !== "successful") {
-      console.error("❌ Flutterwave verification failed:", verifyData);
-      return { success: false, error: "Payment verification failed. Transaction was not successful." };
+    // 1. Verify the caller is an admin
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return { success: false, error: "Unauthorized" };
     }
 
-    // 🛡️ STEP 2: Fetch order to ensure it exists and get details for notifications
+    const { data: adminProfile } = await supabase
+      .from("profiles")
+      .select("role, full_name")
+      .eq("id", user.id)
+      .single();
+
+    if (!adminProfile || adminProfile.role !== "admin") {
+      return { success: false, error: "Unauthorized: Admin access required" };
+    }
+
+    // 2. Fetch the order and validate its state
     const { data: order, error: orderFetchError } = await supabase
       .from("orders")
-      .select("customer_id, material_type, tonnage, unit, pickup_location, total_amount")
+      .select("id, customer_id, material_type, tonnage, unit, pickup_location, total_amount, status, is_paid")
       .eq("id", orderId)
       .single();
 
@@ -1454,16 +1468,24 @@ export async function verifyPaymentAndUpdateOrder(orderId: string, txRef: string
       return { success: false, error: "Order not found" };
     }
 
-    // 🛡️ STEP 3: ONLY NOW update the database
+    if (order.is_paid) {
+      return { success: false, error: "This order's payment has already been confirmed." };
+    }
+
+    if (order.status !== "pending_payment") {
+      return { success: false, error: `Cannot confirm payment: order is currently "${order.status}".` };
+    }
+
+    // 3. Update the order status (manual bank transfer verified by admin)
     const { error } = await supabase
       .from("orders")
       .update({
         status: "pending_supplier_acceptance",
         is_paid: true,
-        payment_reference: txRef,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", orderId);
+      .eq("id", orderId)
+      .eq("is_paid", false); // 🛡️ Prevent double-confirmation race condition
 
     if (error) {
       console.error("❌ Failed to update order status:", error);
@@ -1474,47 +1496,52 @@ export async function verifyPaymentAndUpdateOrder(orderId: string, txRef: string
       order_id: orderId,
       old_status: "pending_payment",
       new_status: "pending_supplier_acceptance",
-      changed_by: "system",
-      notes: `Payment verified via Flutterwave API (TxRef: ${txRef})`,
+      changed_by: user.id,
+      notes: `✅ Payment manually confirmed by Admin (${adminProfile.full_name || user.id}). Bank transfer to Zenith Bank verified.`,
     });
 
-    const { data: admins } = await supabase.from("profiles").select("id, email, full_name").eq("role", "admin");
-    if (admins) {
-      for (const admin of admins) {
-        await sendNotification({
-          userId: admin.id,
-          title: "Payment Verified - Order Ready",
-          message: `Payment verified for ${order?.material_type}. Ready for supplier acceptance.`,
-          type: "success",
-          emailSubject: "✅ Payment Verified - Order Ready for Supplier",
-          emailHtml: `<p>Payment has been successfully verified for an order of <strong>${order?.material_type}</strong>. It is now ready for supplier acceptance.</p>`,
-          userEmail: admin.email,
-          link: "/admin?tab=orders",
-        });
-      }
+    // 4. Notify the customer that payment was received
+    const { data: customer } = await supabase
+      .from("profiles")
+      .select("id, email, full_name")
+      .eq("id", order.customer_id)
+      .single();
+
+    if (customer) {
+      await sendNotification({
+        userId: customer.id,
+        title: "Payment Confirmed! ✅",
+        message: `Your payment for ${order.material_type} has been received. We are now matching you with a supplier.`,
+        type: "success",
+        emailSubject: "✅ Payment Confirmed - Order Activated",
+        emailHtml: `<p>Hi ${customer.full_name},</p><p>We have received and verified your bank transfer for Order <strong>${orderId}</strong>.</p><p>Your order is now active and suppliers are being notified to accept it.</p>`,
+        userEmail: customer.email,
+        link: "/dashboard/customer?tab=orders",
+      });
     }
 
+    // 5. Notify all suppliers that a new PAID order is available
     const { data: suppliers } = await supabase.from("profiles").select("id, email, full_name").eq("role", "supplier");
     if (suppliers) {
       for (const supplier of suppliers) {
         await sendNotification({
           userId: supplier.id,
           title: "New Paid Order Ready for Acceptance! 🎉",
-          message: `A customer has paid for ${order?.material_type}. Please review and accept the order.`,
+          message: `A customer has paid for ${order.material_type}. Please review and accept the order.`,
           type: "order",
           emailSubject: "📦 New Paid Order Ready for Your Acceptance!",
-          emailHtml: `<p>A customer has successfully paid for an order of <strong>${order?.material_type}</strong> (${order?.tonnage} ${order?.unit || 'tons'}).</p><p>Please log in to your supplier dashboard to review and accept this order.</p>`,
+          emailHtml: `<p>A customer has successfully paid for an order of <strong>${order.material_type}</strong> (${order.tonnage} ${order.unit || 'tons'}).</p><p>Please log in to your supplier dashboard to review and accept this order.</p>`,
           userEmail: supplier.email,
           link: "/dashboard/supplier?tab=orders",
         });
       }
     }
 
-    console.log("✅ Order status updated and notifications sent for Order ID:", orderId);
-    return { success: true };
+    console.log("✅ Order payment manually confirmed and notifications sent for Order ID:", orderId);
+    return { success: true, message: "Payment confirmed! Order activated and suppliers notified." };
 
   } catch (error: any) {
-    console.error("❌ Verify payment exception:", error);
+    console.error("❌ Admin confirm payment exception:", error);
     return { success: false, error: error.message };
   }
 }

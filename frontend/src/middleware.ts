@@ -1,7 +1,24 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
+// ✅ Helper to map role to correct dashboard path (handles underscores vs hyphens)
+const getDashboardPath = (role: string) => {
+  switch (role) {
+    case "admin": return "/admin";
+    case "fleet_company": return "/dashboard/fleet";
+    case "equipment_owner": return "/dashboard/equipment-owner";
+    case "rental_customer": return "/dashboard/rental-customer";
+    case "equipment_driver": return "/dashboard/equipment-driver"; // ✅ NEW
+    default: return `/dashboard/${role}`; // customer, supplier, driver
+  }
+};
+
 export async function middleware(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+
+  // ✅ Rate limiting has been completely removed for smooth development.
+  // (We can easily add it back to production later).
+
   let supabaseResponse = NextResponse.next({
     request,
   });
@@ -25,18 +42,19 @@ export async function middleware(request: NextRequest) {
   );
 
   const { data: { user } } = await supabase.auth.getUser();
-  const pathname = request.nextUrl.pathname;
 
-  // ✅ CRITICAL FIX: Allow API routes (like webhooks) to pass through without auth checks
   if (pathname.startsWith('/api/')) {
     return supabaseResponse;
   }
 
+  // ✅ Public routes (no login required)
   const publicRoutes = [
-    "/", 
-    "/login", 
-    "/signup", 
+    "/",
+    "/login",
+    "/signup",
     "/materials",
+    "/equipment-rentals",
+    "/truck-booking",
     "/about",
     "/delivery-code",
     "/careers",
@@ -45,12 +63,12 @@ export async function middleware(request: NextRequest) {
     "/terms",
     "/escrow-policy",
     "/refund-policy",
-    "/payment/success", 
+    "/payment/success",
     "/payment/cancel",
-    "/forgot-password",   // ✅ ADDED: Allow public access to forgot password
-    "/update-password",   // ✅ ADDED: Allow public access to password reset link
+    "/forgot-password",
+    "/update-password",
   ];
-  
+
   const isPublicRoute = publicRoutes.some(route => pathname === route) || pathname.startsWith("/blog");
 
   // 1. Handle Public Routes
@@ -61,11 +79,12 @@ export async function middleware(request: NextRequest) {
         .select("role")
         .eq("id", user.id)
         .single();
-      
+
       const role = profile?.role || "customer";
-      const safeRole = ["admin", "customer", "supplier", "driver"].includes(role) ? role : "customer";
-      
-      const redirectPath = safeRole === "admin" ? "/admin" : `/dashboard/${safeRole}`;
+      // ✅ UPDATED: Added "equipment_driver" to the allowed roles list
+      const safeRole = ["admin", "customer", "supplier", "driver", "fleet_company", "equipment_owner", "rental_customer", "equipment_driver"].includes(role) ? role : "customer";
+
+      const redirectPath = getDashboardPath(safeRole);
       return NextResponse.redirect(new URL(redirectPath, request.url));
     }
     return supabaseResponse;
@@ -90,12 +109,13 @@ export async function middleware(request: NextRequest) {
     .single();
 
   const userRole = profile?.role || "customer";
-  const safeRole = ["admin", "customer", "supplier", "driver"].includes(userRole) ? userRole : "customer";
+  // ✅ UPDATED: Added "equipment_driver" to the allowed roles list
+  const safeRole = ["admin", "customer", "supplier", "driver", "fleet_company", "equipment_owner", "rental_customer", "equipment_driver"].includes(userRole) ? userRole : "customer";
 
   // 4. STRICT ADMIN ROUTES PROTECTION
   if (pathname.startsWith("/admin")) {
     if (safeRole !== "admin") {
-      await supabase.auth.signOut(); 
+      await supabase.auth.signOut();
       return NextResponse.redirect(new URL("/login", request.url));
     }
     if (pathname === "/admin/login") {
@@ -106,13 +126,9 @@ export async function middleware(request: NextRequest) {
 
   // 5. STRICT DASHBOARD ROUTE PROTECTION & REDIRECTS
   if (pathname === "/dashboard") {
-    if (safeRole === "admin") {
-      return NextResponse.redirect(new URL("/admin", request.url));
-    }
-    return NextResponse.redirect(new URL(`/dashboard/${safeRole}`, request.url));
+    return NextResponse.redirect(new URL(getDashboardPath(safeRole), request.url));
   }
 
-  // Prevent cross-role access
   if (pathname.startsWith("/dashboard/supplier") && safeRole !== "supplier" && safeRole !== "admin") {
     return NextResponse.redirect(new URL("/dashboard/customer", request.url));
   }
@@ -122,10 +138,17 @@ export async function middleware(request: NextRequest) {
   }
 
   if (pathname.startsWith("/dashboard/customer") && safeRole !== "customer" && safeRole !== "admin") {
-    return NextResponse.redirect(new URL(`/dashboard/${safeRole}`, request.url));
+    return NextResponse.redirect(new URL(getDashboardPath(safeRole), request.url));
   }
 
-  // ✅ ALL OTHER ROUTES - Allow access
+  // ✅ Catch-all for other specific dashboard routes to ensure correct role mapping
+  if (pathname.startsWith("/dashboard/") && safeRole !== "admin") {
+    const expectedPath = getDashboardPath(safeRole);
+    if (pathname !== expectedPath && !pathname.startsWith(expectedPath)) {
+       return NextResponse.redirect(new URL(expectedPath, request.url));
+    }
+  }
+
   return supabaseResponse;
 }
 

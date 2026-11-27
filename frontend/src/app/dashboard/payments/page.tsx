@@ -5,7 +5,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { 
   CreditCard, Building2, ShieldCheck, ArrowUpRight, ArrowDownRight, 
   Search, Plus, MoreHorizontal, CheckCircle, Clock, 
-  AlertCircle, XCircle, Wallet, Download, Loader2
+  AlertCircle, XCircle, Wallet, Download, Loader2, 
+  Banknote, X, AlertTriangle, KeyRound
 } from "lucide-react";
 import DashboardLayout from "@/components/dashboard-layout";
 import { useToast } from "@/components/providers/toast-provider";
@@ -19,7 +20,6 @@ const statusConfig: Record<string, { label: string; color: string; bg: string; i
   "failed": { label: "Failed", color: "text-red-600 dark:text-red-400", bg: "bg-red-100 dark:bg-red-900/30", icon: XCircle },
 };
 
-// Skeleton Loader
 function PaymentSkeleton() {
   return (
     <div className="space-y-6">
@@ -47,8 +47,13 @@ export default function PaymentsPage() {
   
   const [transactions, setTransactions] = useState<any[]>([]);
   const [walletBalance, setWalletBalance] = useState<number>(0);
+  const [userRole, setUserRole] = useState<string>("customer");
 
-  // ✅ REAL SUPABASE FETCHING LOGIC
+  // ✅ Withdrawal Modal State
+  const [showWithdrawModal, setShowWithdrawModal] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState("");
+  const [isWithdrawing, setIsWithdrawing] = useState(false);
+
   useEffect(() => {
     const fetchData = async () => {
       setIsLoading(true);
@@ -57,7 +62,6 @@ export default function PaymentsPage() {
         const { data: { user } } = await supabase.auth.getUser();
         
         if (user) {
-          // 1. Get User Role
           const { data: profile } = await supabase
             .from("profiles")
             .select("role")
@@ -65,9 +69,9 @@ export default function PaymentsPage() {
             .single();
           
           const role = profile?.role || "customer";
+          setUserRole(role);
           let earningsData: any[] = [];
 
-          // 2. Fetch Earnings based on Role
           if (role === "supplier") {
             const { data } = await supabase
               .from("supplier_earnings")
@@ -84,23 +88,38 @@ export default function PaymentsPage() {
             earningsData = data || [];
           }
 
-          // 3. Calculate Available Balance
           const currentBalance = earningsData
             .filter((e: any) => e.status === "available")
             .reduce((acc: number, curr: any) => acc + (curr.amount || 0), 0);
 
-          // 4. Format Transactions for the UI
           const formattedTxs = earningsData.map((e: any) => ({
             id: e.order_id || `TXN-${Date.now()}`,
             amount: e.amount,
             type: "credit",
-            status: e.status === "available" ? "success" : "pending",
+            status: e.status === "available" ? "success" : (e.status === "held" ? "escrow" : "pending"),
             description: role === "supplier" ? "Supplier Order Payout" : "Driver Trip Earnings",
             created_at: e.created_at,
             method: "EWA Wallet"
           }));
 
-          setTransactions(formattedTxs);
+          // Also fetch past withdrawal requests to show in history
+          const { data: withdrawals } = await supabase
+            .from("withdrawal_requests")
+            .select("amount, status, created_at, id")
+            .eq("user_id", user.id)
+            .order("created_at", { ascending: false });
+
+          const formattedWithdrawals = (withdrawals || []).map((w: any) => ({
+            id: w.id,
+            amount: w.amount,
+            type: "debit",
+            status: w.status === "approved" ? "success" : (w.status === "rejected" ? "failed" : "pending"),
+            description: "Withdrawal Request",
+            created_at: w.created_at,
+            method: "Bank Transfer"
+          }));
+
+          setTransactions([...formattedTxs, ...formattedWithdrawals].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
           setWalletBalance(currentBalance);
         }
       } catch (error) {
@@ -131,8 +150,52 @@ export default function PaymentsPage() {
     return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(amount);
   };
 
-  const handleAddMethod = () => {
-    addToast({ type: "info", title: "Add Payment Method", message: "Opening secure payment gateway..." });
+  const handleWithdrawRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amount = parseFloat(withdrawAmount);
+    
+    if (isNaN(amount) || amount <= 0) {
+      addToast({ type: "error", title: "Invalid Amount", message: "Please enter a valid amount." });
+      return;
+    }
+    if (amount > walletBalance) {
+      addToast({ type: "error", title: "Insufficient Balance", message: "You cannot withdraw more than your available balance." });
+      return;
+    }
+
+    setIsWithdrawing(true);
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      
+      const { error } = await supabase.from("withdrawal_requests").insert({
+        user_id: user?.id,
+        role: userRole,
+        amount: amount,
+        status: "pending",
+      });
+
+      if (error) throw error;
+
+      addToast({ type: "success", title: "Withdrawal Requested! 🎉", message: "Your request has been submitted. Admin will process the manual bank transfer within 30 minutes." });
+      setShowWithdrawModal(false);
+      setWithdrawAmount("");
+      
+      // Refresh data
+      const { data: withdrawals } = await supabase.from("withdrawal_requests").select("amount, status, created_at, id").eq("user_id", user?.id).order("created_at", { ascending: false });
+      const formattedWithdrawals = (withdrawals || []).map((w: any) => ({
+        id: w.id, amount: w.amount, type: "debit",
+        status: w.status === "approved" ? "success" : (w.status === "rejected" ? "failed" : "pending"),
+        description: "Withdrawal Request", created_at: w.created_at, method: "Bank Transfer"
+      }));
+      // Note: In a real app, you'd re-run the whole fetchData, but this is a quick UI update
+      setTransactions(prev => [...formattedWithdrawals, ...prev.filter(t => t.type === "credit")].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+      
+    } catch (error: any) {
+      addToast({ type: "error", title: "Error", message: error.message || "Failed to request withdrawal." });
+    } finally {
+      setIsWithdrawing(false);
+    }
   };
 
   return (
@@ -142,23 +205,24 @@ export default function PaymentsPage() {
         {/* Header */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Payments & Escrow</h1>
-            <p className="text-muted-foreground mt-1">Manage your transactions, wallet, and payment methods securely.</p>
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Payments & Earnings</h1>
+            <p className="text-muted-foreground mt-1">Manage your wallet, track payouts, and request withdrawals securely.</p>
           </div>
           <button 
-            onClick={handleAddMethod}
-            className="flex items-center gap-2 px-5 py-2.5 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition-colors cursor-pointer shadow-lg shadow-orange-500/20"
+            onClick={() => walletBalance > 0 ? setShowWithdrawModal(true) : addToast({ type: "info", title: "No Funds", message: "You need an available balance to withdraw." })}
+            disabled={walletBalance <= 0}
+            className="flex items-center gap-2 px-5 py-2.5 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition-colors cursor-pointer shadow-lg shadow-orange-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Plus className="w-4 h-4" /> Add Payment Method
+            <Banknote className="w-4 h-4" /> Request Withdrawal
           </button>
         </div>
 
         {/* Stats Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {[
-            { label: "Wallet Balance", value: formatNaira(stats.walletBalance), icon: Wallet, color: "text-orange-500", bg: "bg-orange-500/10" },
+            { label: "Available Balance", value: formatNaira(stats.walletBalance), icon: Wallet, color: "text-orange-500", bg: "bg-orange-500/10" },
             { label: "Held in Escrow", value: formatNaira(stats.inEscrow), icon: ShieldCheck, color: "text-blue-500", bg: "bg-blue-500/10" },
-            { label: "Total Spent", value: formatNaira(stats.totalSpent), icon: ArrowDownRight, color: "text-green-500", bg: "bg-green-500/10" },
+            { label: "Total Withdrawn", value: formatNaira(stats.totalSpent), icon: ArrowDownRight, color: "text-green-500", bg: "bg-green-500/10" },
           ].map((stat, i) => (
             <motion.div 
               key={stat.label}
@@ -194,7 +258,7 @@ export default function PaymentsPage() {
                 />
               </div>
               <div className="flex gap-2 overflow-x-auto pb-1 md:pb-0 custom-scrollbar">
-                {["all", "success", "escrow", "pending", "refunded"].map((status) => (
+                {["all", "success", "escrow", "pending", "failed"].map((status) => (
                   <button 
                     key={status}
                     onClick={() => setStatusFilter(status)}
@@ -238,13 +302,13 @@ export default function PaymentsPage() {
                             <div>
                               <p className="font-semibold text-foreground text-sm md:text-base">{txn.description || "Transaction"}</p>
                               <div className="flex items-center gap-3 mt-1.5 text-xs text-muted-foreground">
-                                <span className="font-mono">{txn.id}</span>
+                                <span className="font-mono">{txn.id.slice(0, 8)}...</span>
                                 <span>•</span>
                                 <span>{new Date(txn.created_at).toLocaleDateString()}</span>
                                 <span>•</span>
                                 <span className="flex items-center gap-1">
-                                  {(txn.method || "").includes("Bank") ? <Building2 className="w-3 h-3" /> : <CreditCard className="w-3 h-3" />}
-                                  {txn.method || "Unknown"}
+                                  <Building2 className="w-3 h-3" />
+                                  {txn.method || "EWA Wallet"}
                                 </span>
                               </div>
                             </div>
@@ -260,9 +324,6 @@ export default function PaymentsPage() {
                                 {status.label}
                               </span>
                             </div>
-                            <button className="p-2 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer">
-                              <MoreHorizontal className="w-4 h-4" />
-                            </button>
                           </div>
                         </motion.div>
                       );
@@ -280,43 +341,31 @@ export default function PaymentsPage() {
                   </p>
                 </div>
               )}
-              
-              {/* Pagination / Export */}
-              {!isLoading && filteredTransactions.length > 0 && (
-                <div className="p-4 border-t border-border flex items-center justify-between bg-muted/20">
-                  <span className="text-xs text-muted-foreground">Showing {filteredTransactions.length} of {transactions.length} transactions</span>
-                  <button 
-                    onClick={() => addToast({ type: "info", title: "Downloading...", message: "Your transaction history is being exported to CSV." })}
-                    className="flex items-center gap-1.5 text-xs font-medium text-orange-500 hover:text-orange-600 transition-colors cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Export CSV
-                  </button>
-                </div>
-              )}
             </div>
           </div>
 
-          {/* Right: Payment Methods & Escrow Info */}
+          {/* Right: Withdrawal Info & Escrow Notice */}
           <div className="space-y-6">
-            {/* Saved Payment Methods */}
-            <div className="glass p-6 rounded-2xl border border-border">
-              <h3 className="font-bold text-lg mb-4 flex items-center gap-2">
-                <CreditCard className="w-5 h-5 text-orange-500" /> Payment Methods
-              </h3>
-              
-              <div className="space-y-3 mb-4">
-                <div className="text-center py-8 border border-dashed border-border rounded-xl bg-muted/10">
-                  <CreditCard className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
-                  <p className="text-sm text-muted-foreground">No payment methods saved yet.</p>
+            
+            {/* ✅ NEW: Manual Withdrawal Notice */}
+            <div className="glass p-6 rounded-2xl border border-yellow-500/20 bg-yellow-500/5">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-6 h-6 text-yellow-500 flex-shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="font-bold text-foreground mb-1">Manual Payout Notice</h4>
+                  <p className="text-sm text-muted-foreground mb-3">
+                    Withdrawals are processed manually by our admin team via direct bank transfer.
+                  </p>
+                  <ul className="space-y-2 text-xs text-muted-foreground">
+                    <li className="flex items-center gap-2">
+                      <Clock className="w-3.5 h-3.5 text-yellow-500" /> Allow a <strong>minimum of 30 minutes</strong> for funds to reflect.
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <CheckCircle className="w-3.5 h-3.5 text-green-500" /> Ensure your bank details are updated in your Account Settings.
+                    </li>
+                  </ul>
                 </div>
               </div>
-
-              <button 
-                onClick={handleAddMethod}
-                className="w-full flex items-center justify-center gap-2 py-2.5 border border-dashed border-border rounded-xl text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-all cursor-pointer"
-              >
-                <Plus className="w-4 h-4" /> Add New Method
-              </button>
             </div>
 
             {/* Escrow Protection Info */}
@@ -326,17 +375,14 @@ export default function PaymentsPage() {
                 <div>
                   <h4 className="font-bold text-foreground mb-1">Escrow Protection</h4>
                   <p className="text-sm text-muted-foreground mb-3">
-                    Your funds are held securely by our licensed partner until you confirm the materials have been delivered and meet your quality standards.
+                    Your earnings are held securely in escrow until the customer or admin confirms the delivery using the 4-digit code.
                   </p>
                   <ul className="space-y-2 text-xs text-muted-foreground">
                     <li className="flex items-center gap-2">
-                      <CheckCircle className="w-3.5 h-3.5 text-green-500" /> 100% Buyer Protection
+                      <CheckCircle className="w-3.5 h-3.5 text-green-500" /> Funds released instantly upon confirmation
                     </li>
                     <li className="flex items-center gap-2">
-                      <CheckCircle className="w-3.5 h-3.5 text-green-500" /> Instant Refunds for Cancelled Orders
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <CheckCircle className="w-3.5 h-3.5 text-green-500" /> 24/7 Dispute Resolution
+                      <CheckCircle className="w-3.5 h-3.5 text-green-500" /> 100% secure and transparent
                     </li>
                   </ul>
                 </div>
@@ -345,6 +391,85 @@ export default function PaymentsPage() {
           </div>
         </div>
       </motion.div>
+
+      {/* ✅ Withdrawal Request Modal */}
+      <AnimatePresence>
+        {showWithdrawModal && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+              onClick={() => !isWithdrawing && setShowWithdrawModal(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none"
+            >
+              <div className="glass rounded-2xl max-w-md w-full p-6 pointer-events-auto shadow-2xl border border-border">
+                <div className="flex items-center justify-between mb-6">
+                  <h3 className="text-xl font-bold flex items-center gap-2">
+                    <Banknote className="w-6 h-6 text-orange-500" /> Request Withdrawal
+                  </h3>
+                  <button onClick={() => setShowWithdrawModal(false)} disabled={isWithdrawing} className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="space-y-4 mb-6">
+                  <div className="p-4 bg-green-500/10 rounded-xl border border-green-500/20">
+                    <p className="text-sm text-muted-foreground mb-1">Available Balance</p>
+                    <p className="text-2xl font-bold text-green-600 dark:text-green-400">{formatNaira(walletBalance)}</p>
+                  </div>
+
+                  {/* ✅ 30-Minute Notice in Modal */}
+                  <div className="p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-yellow-600 flex-shrink-0 mt-0.5" />
+                    <p className="text-xs text-yellow-700 dark:text-yellow-400">
+                      <strong>Manual Processing:</strong> Please allow a <strong>minimum of 30 minutes</strong> for the admin team to verify and transfer funds to your registered bank account.
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleWithdrawRequest} className="space-y-3">
+                    <div>
+                      <label className="block text-sm font-medium mb-1.5">Withdrawal Amount (₦) <span className="text-red-500">*</span></label>
+                      <input
+                        type="number"
+                        value={withdrawAmount}
+                        onChange={(e) => setWithdrawAmount(e.target.value)}
+                        className="w-full px-4 py-3 bg-muted/50 border border-border rounded-xl outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-lg font-bold"
+                        placeholder="0.00"
+                        required
+                        disabled={isWithdrawing}
+                      />
+                    </div>
+                  </form>
+                </div>
+
+                <div className="flex gap-3">
+                  <button 
+                    onClick={() => setShowWithdrawModal(false)}
+                    disabled={isWithdrawing}
+                    className="flex-1 py-3 rounded-xl font-medium hover:bg-muted transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button 
+                    onClick={handleWithdrawRequest}
+                    disabled={isWithdrawing || !withdrawAmount}
+                    className="flex-1 py-3 bg-orange-500 text-white rounded-xl font-bold hover:bg-orange-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isWithdrawing ? (
+                      <><Loader2 className="w-4 h-4 animate-spin" /> Processing...</>
+                    ) : (
+                      <><KeyRound className="w-4 h-4" /> Submit Request</>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
     </DashboardLayout>
   );
 }

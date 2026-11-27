@@ -4,7 +4,8 @@ import { useState, useMemo, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   Search, Heart, Eye, ShoppingCart, Package, Truck,
-  MapPin, Star, Shield, Award, TrendingUp, X, Loader2, RefreshCw
+  MapPin, Star, Shield, Award, TrendingUp, X, Loader2, RefreshCw,
+  Plus, Minus, Trash2, AlertCircle, CheckCircle, Building2
 } from "lucide-react";
 import Link from "next/link";
 import Navbar from "@/components/navbar";
@@ -34,6 +35,11 @@ interface Supplier {
   lga?: string;
 }
 
+interface CartItem {
+  material: Material;
+  quantity: number;
+}
+
 export default function MaterialsPage() {
   const { addToast } = useToast();
   const supabase = createClient();
@@ -52,6 +58,40 @@ export default function MaterialsPage() {
   
   const [shuffleSeed, setShuffleSeed] = useState(1);
 
+  // ✅ Cart State
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [cartSupplierId, setCartSupplierId] = useState<string | null>(null);
+  const [cartSupplierName, setCartSupplierName] = useState<string>("");
+
+  // Load cart from localStorage on mount
+  useEffect(() => {
+    const savedCart = localStorage.getItem("ewa_cart");
+    const savedSupplier = localStorage.getItem("ewa_cart_supplier");
+    const savedSupplierName = localStorage.getItem("ewa_cart_supplier_name");
+    if (savedCart) {
+      try {
+        setCart(JSON.parse(savedCart));
+        setCartSupplierId(savedSupplier);
+        setCartSupplierName(savedSupplierName || "");
+      } catch (e) {
+        console.error("Failed to parse cart:", e);
+      }
+    }
+  }, []);
+
+  // Save cart to localStorage whenever it changes
+  useEffect(() => {
+    localStorage.setItem("ewa_cart", JSON.stringify(cart));
+    if (cartSupplierId) {
+      localStorage.setItem("ewa_cart_supplier", cartSupplierId);
+      localStorage.setItem("ewa_cart_supplier_name", cartSupplierName);
+    } else {
+      localStorage.removeItem("ewa_cart_supplier");
+      localStorage.removeItem("ewa_cart_supplier_name");
+    }
+  }, [cart, cartSupplierId, cartSupplierName]);
+
   useEffect(() => {
     async function fetchMaterials() {
       setIsLoading(true);
@@ -64,16 +104,11 @@ export default function MaterialsPage() {
         addToast({ type: "error", title: "Error", message: "Failed to load materials" });
       } else {
         console.log("✅ Materials fetched:", data?.length || 0, "items");
-        console.log(" First material:", data?.[0]);
         setMaterials(data || []);
         
         if (data && data.length > 0) {
-          // ✅ Filter out any materials without supplier_id
           const validMaterials = data.filter(m => m.supplier_id);
           const supplierIds = [...new Set(validMaterials.map(m => m.supplier_id))];
-          
-          console.log("👥 Valid materials with supplier_id:", validMaterials.length);
-          console.log("👥 Fetching suppliers:", supplierIds);
           
           if (supplierIds.length > 0) {
             const { data: supplierData, error: supplierError } = await supabase
@@ -84,18 +119,12 @@ export default function MaterialsPage() {
             if (supplierError) {
               console.error("❌ Error fetching suppliers:", supplierError);
             } else {
-              console.log("✅ Suppliers fetched:", supplierData?.length || 0, "items");
-              console.log(" Supplier data:", supplierData);
               if (supplierData) {
                 const supplierMap: Record<string, Supplier> = {};
-                supplierData.forEach(s => {
-                  supplierMap[s.id] = s;
-                });
+                supplierData.forEach(s => { supplierMap[s.id] = s; });
                 setSuppliers(supplierMap);
               }
             }
-          } else {
-            console.warn("⚠️ No valid supplier IDs found in materials");
           }
         }
       }
@@ -105,15 +134,81 @@ export default function MaterialsPage() {
     fetchMaterials();
 
     const shuffleInterval = setInterval(() => {
-      console.log("🔄 [AUTO-ROTATE] Rotating marketplace materials...");
       setShuffleSeed(prev => prev + 1);
     }, 3 * 60 * 1000);
 
-    return () => {
-      console.log(" Clearing shuffle interval");
-      clearInterval(shuffleInterval);
-    };
+    return () => clearInterval(shuffleInterval);
   }, []);
+
+  // ✅ Add to Cart with One-Supplier Rule
+  const addToCart = (material: Material) => {
+    if (cartSupplierId && cartSupplierId !== material.supplier_id) {
+      const currentSupplier = suppliers[cartSupplierId];
+      
+      addToast({ 
+        type: "error", 
+        title: "Different Supplier!", 
+        message: `Your cart has items from ${currentSupplier?.full_name || "another supplier"}. Each order must be from one supplier. Please checkout or clear cart first.` 
+      });
+      return;
+    }
+
+    setCart(prev => {
+      const existing = prev.find(item => item.material.id === material.id);
+      if (existing) {
+        return prev.map(item => 
+          item.material.id === material.id 
+            ? { ...item, quantity: item.quantity + 1 }
+            : item
+        );
+      }
+      return [...prev, { material, quantity: 1 }];
+    });
+
+    if (!cartSupplierId) {
+      setCartSupplierId(material.supplier_id);
+      setCartSupplierName(suppliers[material.supplier_id]?.full_name || "");
+    }
+
+    addToast({ 
+      type: "success", 
+      title: "Added to Cart! 🛒", 
+      message: `${material.name} added. All items must be from the same supplier.` 
+    });
+  };
+
+  const updateCartQuantity = (materialId: string, newQuantity: number) => {
+    if (newQuantity <= 0) {
+      removeFromCart(materialId);
+      return;
+    }
+    setCart(prev => prev.map(item => 
+      item.material.id === materialId ? { ...item, quantity: newQuantity } : item
+    ));
+  };
+
+  const removeFromCart = (materialId: string) => {
+    setCart(prev => {
+      const newCart = prev.filter(item => item.material.id !== materialId);
+      if (newCart.length === 0) {
+        setCartSupplierId(null);
+        setCartSupplierName("");
+      }
+      return newCart;
+    });
+  };
+
+  const clearCart = () => {
+    setCart([]);
+    setCartSupplierId(null);
+    setCartSupplierName("");
+    addToast({ type: "info", title: "Cart Cleared", message: "Your cart is now empty." });
+  };
+
+  const cartTotal = cart.reduce((sum, item) => sum + (item.material.price_per_ton * item.quantity), 0);
+  const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const cartSupplier = cartSupplierId ? suppliers[cartSupplierId] : null;
+  const displaySupplierName = cartSupplier?.full_name || cartSupplierName || "";
 
   const toggleWishlist = (id: string, name: string) => {
     if (wishlist.includes(id)) {
@@ -137,27 +232,18 @@ export default function MaterialsPage() {
   const normalizeState = (stateName: string | undefined) => {
     if (!stateName) return "";
     const normalized = stateName.toLowerCase().trim();
-    
     if (normalized.includes("fct") || normalized === "abuja") return "federal capital territory";
     if (normalized.includes("lagos")) return "lagos";
     if (normalized.includes("ebonyi")) return "ebonyi";
     if (normalized.includes("rivers")) return "rivers";
     if (normalized.includes("kano")) return "kano";
-    
-    return normalized
-      .replace(/\b(state|area|territory)\b/gi, "")
-      .trim();
+    return normalized.replace(/\b(state|area|territory)\b/gi, "").trim();
   };
 
   const filteredMaterials = useMemo(() => {
-    console.log("🔍 Filtering materials. Filters:", filters);
-    console.log("📊 Total materials:", materials.length);
-    console.log(" Total suppliers:", Object.keys(suppliers).length);
-    
     let result = materials.filter((item) => {
       const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
                             item.description?.toLowerCase().includes(searchQuery.toLowerCase());
-      
       const matchesCategory = filters.category === "all" || 
                               item.name.toLowerCase().includes(filters.category.toLowerCase());
       
@@ -168,47 +254,32 @@ export default function MaterialsPage() {
       else if (filters.priceRange === "45000+") matchesPrice = item.price_per_ton > 45000;
 
       const supplier = suppliers[item.supplier_id];
-      
       let matchesState = true;
       if (filters.state !== "all") {
         if (!supplier) {
-          console.log(`⚠️ No supplier found for material ${item.name} (supplier_id: ${item.supplier_id})`);
           matchesState = false;
         } else {
           const selectedState = normalizeState(filters.state);
           const supplierState = normalizeState(supplier.state);
           const supplierTown = normalizeState(supplier.town);
           const supplierLga = normalizeState(supplier.lga);
-          
           matchesState = 
             supplierState === selectedState ||
             supplierTown === selectedState ||
             supplierLga === selectedState ||
             (selectedState === "federal capital territory" && supplierTown?.includes("abuja")) ||
             (getLocationString(item, supplier).toLowerCase().includes(selectedState));
-          
-          console.log(`📍 Material: ${item.name}`);
-          console.log(`   Supplier State: "${supplier.state}", Town: "${supplier.town}", LGA: "${supplier.lga}"`);
-          console.log(`   Selected: "${filters.state}" → Normalized: "${selectedState}"`);
-          console.log(`   Matches: ${matchesState}`);
         }
       }
-
       return matchesSearch && matchesCategory && matchesPrice && matchesState;
     });
 
     if (shuffleSeed > 0 && filters.sortBy === "newest") {
-      console.log(" Shuffling materials. Current seed:", shuffleSeed);
       result = shuffleArray(result);
     }
+    if (filters.sortBy === "price-low") result.sort((a, b) => a.price_per_ton - b.price_per_ton);
+    else if (filters.sortBy === "price-high") result.sort((a, b) => b.price_per_ton - a.price_per_ton);
 
-    if (filters.sortBy === "price-low") {
-      result.sort((a, b) => a.price_per_ton - b.price_per_ton);
-    } else if (filters.sortBy === "price-high") {
-      result.sort((a, b) => b.price_per_ton - a.price_per_ton);
-    }
-
-    console.log("✅ Filtered result:", result.length, "materials");
     return result;
   }, [searchQuery, filters, materials, suppliers, shuffleSeed]);
 
@@ -220,22 +291,19 @@ export default function MaterialsPage() {
     "Federal Capital Territory"
   ];
 
-  const formatNaira = (amount: number) => {
-    return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(amount);
-  };
+  const formatNaira = (amount: number) => 
+    new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(amount);
 
   const getLocationString = (item: Material, supplier: Supplier | undefined) => {
     if (item.town && item.lga) return `${item.town}, ${item.lga}`;
     if (item.town) return item.town;
     if (item.lga) return item.lga;
-    
     if (supplier) {
       if (supplier.town && supplier.lga) return `${supplier.town}, ${supplier.lga}`;
       if (supplier.town) return supplier.town;
       if (supplier.lga) return supplier.lga;
       if (supplier.state) return supplier.state;
     }
-    
     return "Nigeria";
   };
 
@@ -243,6 +311,20 @@ export default function MaterialsPage() {
     <div className="min-h-screen bg-background">
       <Navbar />
       
+      {/* ✅ Floating Cart Button — Positioned to avoid chat overlap */}
+      {cartItemCount > 0 && (
+        <motion.button
+          initial={{ scale: 0 }}
+          animate={{ scale: 1 }}
+          onClick={() => setIsCartOpen(true)}
+          className="fixed bottom-24 right-6 z-[60] flex items-center gap-2 px-5 py-3 bg-orange-500 text-white rounded-full shadow-lg shadow-orange-500/30 hover:bg-orange-600 transition-colors cursor-pointer"
+        >
+          <ShoppingCart className="w-5 h-5" />
+          <span className="font-bold">{cartItemCount}</span>
+          <span className="text-sm hidden sm:inline">items</span>
+        </motion.button>
+      )}
+
       <main className="pt-24 md:pt-32 px-6 max-w-7xl mx-auto pb-20">
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
@@ -316,7 +398,6 @@ export default function MaterialsPage() {
                 <option value="block">Block</option>
               </select>
             </div>
-
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1.5">Price Range</label>
               <select
@@ -331,7 +412,6 @@ export default function MaterialsPage() {
                 <option value="45000+">Above ₦45,000</option>
               </select>
             </div>
-
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1.5">Supplier State</label>
               <select
@@ -346,7 +426,6 @@ export default function MaterialsPage() {
               </select>
             </div>
           </div>
-
           <div className="mt-3 pt-3 border-t border-border">
             <label className="block text-xs font-medium text-muted-foreground mb-1.5">Sort by</label>
             <select
@@ -371,11 +450,14 @@ export default function MaterialsPage() {
               </span>
             )}
           </p>
-          {wishlist.length > 0 && (
-            <div className="flex items-center gap-2 text-sm text-orange-500 font-medium">
-              <Heart className="w-4 h-4 fill-orange-500" />
-              {wishlist.length} items in wishlist
-            </div>
+          {cartItemCount > 0 && (
+            <button 
+              onClick={() => setIsCartOpen(true)}
+              className="flex items-center gap-2 text-sm text-orange-500 font-medium hover:text-orange-600 transition-colors cursor-pointer"
+            >
+              <ShoppingCart className="w-4 h-4" />
+              {cartItemCount} items in cart
+            </button>
           )}
         </div>
 
@@ -388,6 +470,8 @@ export default function MaterialsPage() {
             {filteredMaterials.map((item, index) => {
               const supplier = suppliers[item.supplier_id];
               const isWishlisted = wishlist.includes(item.id);
+              const isInCart = cart.some(c => c.material.id === item.id);
+              const isFromDifferentSupplier = cartSupplierId && cartSupplierId !== item.supplier_id;
 
               return (
                 <motion.div
@@ -395,7 +479,9 @@ export default function MaterialsPage() {
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: index * 0.05 }}
-                  className="group glass rounded-2xl overflow-hidden hover:shadow-xl transition-all duration-300 border border-border flex flex-col relative"
+                  className={`group glass rounded-2xl overflow-hidden hover:shadow-xl transition-all duration-300 border flex flex-col relative ${
+                    isFromDifferentSupplier ? "border-orange-500/30 opacity-75" : "border-border"
+                  }`}
                 >
                   <button
                     onClick={() => toggleWishlist(item.id, item.name)}
@@ -406,18 +492,13 @@ export default function MaterialsPage() {
 
                   <div className="relative h-48 w-full bg-gradient-to-br from-orange-500/10 to-red-500/10 overflow-hidden">
                     {item.image_url ? (
-                      <img
-                        src={item.image_url}
-                        alt={item.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      />
+                      <img src={item.image_url} alt={item.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
                     ) : (
                       <div className="absolute inset-0 flex flex-col items-center justify-center text-muted-foreground p-4">
                         <Package className="w-16 h-16 mb-2 opacity-30" />
                         <div className="text-lg font-bold text-center">{item.name}</div>
                       </div>
                     )}
-                    
                     <div className="absolute top-4 left-4 px-3 py-1.5 bg-orange-500 text-white rounded-lg text-sm font-bold shadow-lg">
                       {formatNaira(item.price_per_ton)}
                     </div>
@@ -430,11 +511,10 @@ export default function MaterialsPage() {
                     </div>
                     
                     {item.description && (
-                      <p className="text-sm text-muted-foreground mb-4 flex-1 line-clamp-2">
-                        {item.description}
-                      </p>
+                      <p className="text-sm text-muted-foreground mb-4 flex-1 line-clamp-2">{item.description}</p>
                     )}
                     
+                    {/* ✅ Supplier Info with Name Prominently Displayed */}
                     <div className="mb-4 p-3 bg-muted/30 rounded-lg border border-border">
                       {supplier ? (
                         <div className="flex items-start gap-2">
@@ -442,7 +522,7 @@ export default function MaterialsPage() {
                             {supplier.full_name?.charAt(0) || "S"}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <p className="text-xs font-semibold truncate">{supplier.full_name || "Supplier"}</p>
+                            <p className="text-xs font-semibold truncate text-foreground">{supplier.full_name || "Supplier"}</p>
                             <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5">
                               <MapPin className="w-3 h-3 flex-shrink-0" />
                               <span className="truncate">{getLocationString(item, supplier)}</span>
@@ -461,6 +541,16 @@ export default function MaterialsPage() {
                       )}
                     </div>
 
+                    {/* ✅ One-Supplier Warning */}
+                    {isFromDifferentSupplier && (
+                      <div className="mb-3 p-2 bg-orange-500/10 border border-orange-500/30 rounded-lg flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 text-orange-500 flex-shrink-0 mt-0.5" />
+                        <p className="text-xs text-orange-700 dark:text-orange-300">
+                          From a different supplier. Checkout current cart first to add this.
+                        </p>
+                      </div>
+                    )}
+
                     <div className="flex gap-2 mt-auto pt-4 border-t border-border">
                       <button 
                         onClick={() => setQuickViewItem(item)}
@@ -468,9 +558,23 @@ export default function MaterialsPage() {
                       >
                         <Eye className="w-4 h-4" /> Quick View
                       </button>
-                      <Link href={`/order?material=${item.id}`} className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition-colors cursor-pointer text-sm">
-                        <ShoppingCart className="w-4 h-4" /> Order
-                      </Link>
+                      <button 
+                        onClick={() => addToCart(item)}
+                        disabled={!!isFromDifferentSupplier}
+                        className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl font-medium transition-colors cursor-pointer text-sm ${
+                          isInCart 
+                            ? "bg-green-500 text-white hover:bg-green-600" 
+                            : isFromDifferentSupplier
+                            ? "bg-muted text-muted-foreground cursor-not-allowed opacity-50"
+                            : "bg-orange-500 text-white hover:bg-orange-600"
+                        }`}
+                      >
+                        {isInCart ? (
+                          <><CheckCircle className="w-4 h-4" /> In Cart</>
+                        ) : (
+                          <><ShoppingCart className="w-4 h-4" /> Add to Cart</>
+                        )}
+                      </button>
                     </div>
                   </div>
                 </motion.div>
@@ -478,24 +582,16 @@ export default function MaterialsPage() {
             })}
           </div>
         ) : (
-          <motion.div 
-            initial={{ opacity: 0 }} 
-            animate={{ opacity: 1 }} 
-            className="text-center py-20"
-          >
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-center py-20">
             <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-muted flex items-center justify-center">
-              {filters.state !== "all" ? (
-                <MapPin className="w-8 h-8 text-muted-foreground" />
-              ) : (
-                <Search className="w-8 h-8 text-muted-foreground" />
-              )}
+              {filters.state !== "all" ? <MapPin className="w-8 h-8 text-muted-foreground" /> : <Search className="w-8 h-8 text-muted-foreground" />}
             </div>
             <h3 className="text-xl font-bold mb-2">No materials found</h3>
             <p className="text-muted-foreground mb-6 max-w-md mx-auto">
               {materials.length === 0
                 ? "No suppliers have added materials yet. Check back soon!"
                 : filters.state !== "all"
-                ? `No suppliers found in ${filters.state}. Please try selecting another state to find available materials.`
+                ? `No suppliers found in ${filters.state}.`
                 : "Try adjusting your search or filters."}
             </p>
             {materials.length === 0 ? (
@@ -506,10 +602,7 @@ export default function MaterialsPage() {
               </Link>
             ) : (
               <button 
-                onClick={() => { 
-                  setSearchQuery(""); 
-                  setFilters({ category: "all", priceRange: "all", state: "all", sortBy: "newest" }); 
-                }}
+                onClick={() => { setSearchQuery(""); setFilters({ category: "all", priceRange: "all", state: "all", sortBy: "newest" }); }}
                 className="px-6 py-3 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition-colors cursor-pointer"
               >
                 Clear Filters
@@ -519,6 +612,137 @@ export default function MaterialsPage() {
         )}
       </main>
 
+      {/* ✅ Cart Drawer */}
+      <AnimatePresence>
+        {isCartOpen && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }} 
+              animate={{ opacity: 1 }} 
+              exit={{ opacity: 0 }}
+              onClick={() => setIsCartOpen(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[70]"
+            />
+            <motion.div
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              className="fixed right-0 top-0 bottom-0 w-full max-w-md bg-background border-l border-border z-[70] shadow-2xl flex flex-col"
+            >
+              {/* Cart Header */}
+              <div className="p-6 border-b border-border flex items-center justify-between">
+                <div>
+                  <h2 className="text-xl font-bold flex items-center gap-2">
+                    <ShoppingCart className="w-5 h-5 text-orange-500" /> Your Cart
+                  </h2>
+                  {displaySupplierName && (
+                    <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
+                      <Building2 className="w-3 h-3" /> Supplier: <span className="font-semibold text-foreground">{displaySupplierName}</span>
+                    </p>
+                  )}
+                </div>
+                <button onClick={() => setIsCartOpen(false)} className="p-2 hover:bg-muted rounded-lg transition-colors cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Cart Items */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                {cart.length === 0 ? (
+                  <div className="text-center py-12">
+                    <ShoppingCart className="w-16 h-16 mx-auto mb-4 text-muted-foreground opacity-30" />
+                    <p className="text-muted-foreground">Your cart is empty</p>
+                    <p className="text-xs text-muted-foreground mt-1">Add materials from one supplier to get started</p>
+                  </div>
+                ) : (
+                  cart.map((item) => (
+                    <motion.div
+                      key={item.material.id}
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="p-4 bg-muted/30 rounded-xl border border-border flex gap-3"
+                    >
+                      <div className="w-16 h-16 rounded-lg bg-muted flex items-center justify-center flex-shrink-0 overflow-hidden">
+                        {item.material.image_url ? (
+                          <img src={item.material.image_url} alt={item.material.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <Package className="w-6 h-6 text-muted-foreground" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-semibold text-sm truncate">{item.material.name}</p>
+                        <p className="text-xs text-muted-foreground">{formatNaira(item.material.price_per_ton)} / {item.material.unit}</p>
+                        <div className="flex items-center gap-2 mt-2">
+                          <button 
+                            onClick={() => updateCartQuantity(item.material.id, item.quantity - 1)}
+                            className="p-1 rounded bg-background border border-border hover:bg-muted transition-colors cursor-pointer"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="text-sm font-bold w-6 text-center">{item.quantity}</span>
+                          <button 
+                            onClick={() => updateCartQuantity(item.material.id, item.quantity + 1)}
+                            className="p-1 rounded bg-background border border-border hover:bg-muted transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                          <button 
+                            onClick={() => removeFromCart(item.material.id)}
+                            className="ml-auto p-1 text-red-500 hover:bg-red-500/10 rounded transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="text-right flex-shrink-0">
+                        <p className="font-bold text-sm">{formatNaira(item.material.price_per_ton * item.quantity)}</p>
+                      </div>
+                    </motion.div>
+                  ))
+                )}
+              </div>
+
+              {/* Cart Footer */}
+              {cart.length > 0 && (
+                <div className="p-6 border-t border-border space-y-4">
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">Items</span>
+                      <span>{cartItemCount}</span>
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">Supplier</span>
+                      <span className="font-medium text-right max-w-[60%]">{displaySupplierName || "—"}</span>
+                    </div>
+                    <div className="flex justify-between text-lg font-bold pt-2 border-t border-border">
+                      <span>Total</span>
+                      <span className="text-orange-500">{formatNaira(cartTotal)}</span>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button 
+                      onClick={clearCart}
+                      className="px-4 py-3 border border-border rounded-xl font-medium hover:bg-muted transition-colors cursor-pointer text-sm"
+                    >
+                      Clear
+                    </button>
+                    <Link 
+                      href={`/order?supplier=${cartSupplierId}`}
+                      onClick={() => setIsCartOpen(false)}
+                      className="flex-1 flex items-center justify-center gap-2 py-3 bg-orange-500 text-white rounded-xl font-bold hover:bg-orange-600 transition-colors cursor-pointer"
+                    >
+                      <ShoppingCart className="w-4 h-4" /> Checkout ({cartItemCount})
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Quick View Modal */}
       <AnimatePresence>
         {quickViewItem && (
           <>
@@ -527,32 +751,25 @@ export default function MaterialsPage() {
               animate={{ opacity: 1 }} 
               exit={{ opacity: 0 }}
               onClick={() => setQuickViewItem(null)}
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[70]"
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none"
+              className="fixed inset-0 z-[70] flex items-center justify-center p-4 pointer-events-none"
             >
               <div className="glass rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto pointer-events-auto border border-border shadow-2xl">
                 <div className="relative h-64 w-full bg-gradient-to-br from-orange-500/10 to-red-500/10">
                   {quickViewItem.image_url ? (
-                    <img
-                      src={quickViewItem.image_url}
-                      alt={quickViewItem.name}
-                      className="w-full h-full object-cover"
-                    />
+                    <img src={quickViewItem.image_url} alt={quickViewItem.name} className="w-full h-full object-cover" />
                   ) : (
                     <div className="absolute inset-0 flex flex-col items-center justify-center text-muted-foreground p-4">
                       <Package className="w-20 h-20 mb-2 opacity-30" />
                       <div className="text-2xl font-bold text-center">{quickViewItem.name}</div>
                     </div>
                   )}
-                  <button 
-                    onClick={() => setQuickViewItem(null)}
-                    className="absolute top-4 right-4 p-2 bg-background/80 backdrop-blur-sm rounded-full hover:bg-muted transition-colors cursor-pointer"
-                  >
+                  <button onClick={() => setQuickViewItem(null)} className="absolute top-4 right-4 p-2 bg-background/80 backdrop-blur-sm rounded-full hover:bg-muted transition-colors cursor-pointer">
                     <X className="w-5 h-5" />
                   </button>
                 </div>
@@ -562,9 +779,10 @@ export default function MaterialsPage() {
                       <h2 className="text-2xl font-bold mb-1">{quickViewItem.name}</h2>
                       {suppliers[quickViewItem.supplier_id] && (
                         <div className="flex items-center gap-2 text-sm text-muted-foreground flex-wrap">
-                          <MapPin className="w-4 h-4 flex-shrink-0" />
-                          <span>{suppliers[quickViewItem.supplier_id].full_name}</span>
+                          <Building2 className="w-4 h-4 flex-shrink-0" />
+                          <span className="font-semibold text-foreground">{suppliers[quickViewItem.supplier_id].full_name}</span>
                           <span>•</span>
+                          <MapPin className="w-4 h-4 flex-shrink-0" />
                           <span className="font-medium text-foreground">
                             {getLocationString(quickViewItem, suppliers[quickViewItem.supplier_id])}
                           </span>
@@ -578,9 +796,7 @@ export default function MaterialsPage() {
                   </div>
                   
                   {quickViewItem.description && (
-                    <p className="text-muted-foreground mb-6 leading-relaxed">
-                      {quickViewItem.description}
-                    </p>
+                    <p className="text-muted-foreground mb-6 leading-relaxed">{quickViewItem.description}</p>
                   )}
 
                   <div className="mb-6 p-4 bg-green-500/10 border border-green-500/20 rounded-lg">
@@ -588,31 +804,25 @@ export default function MaterialsPage() {
                       <Shield className="w-5 h-5 text-green-600 dark:text-green-400 flex-shrink-0 mt-0.5" />
                       <div>
                         <p className="text-sm font-semibold text-green-700 dark:text-green-300 mb-1">Secure Escrow Protection</p>
-                        <p className="text-xs text-muted-foreground">
-                          Your payment is held securely until you confirm delivery. Full refund if not delivered.
-                        </p>
+                        <p className="text-xs text-muted-foreground">Your payment is held securely until you confirm delivery.</p>
                       </div>
                     </div>
                   </div>
 
                   <div className="flex gap-3 pt-4 border-t border-border">
                     <button 
-                      onClick={() => {
-                        toggleWishlist(quickViewItem.id, quickViewItem.name);
-                        setQuickViewItem(null);
-                      }}
+                      onClick={() => { toggleWishlist(quickViewItem.id, quickViewItem.name); setQuickViewItem(null); }}
                       className="flex-1 flex items-center justify-center gap-2 py-3 border border-border rounded-xl font-medium hover:bg-muted transition-colors cursor-pointer"
                     >
                       <Heart className={`w-4 h-4 ${wishlist.includes(quickViewItem.id) ? "fill-orange-500 text-orange-500" : ""}`} /> 
-                      {wishlist.includes(quickViewItem.id) ? "Saved" : "Save to Wishlist"}
+                      {wishlist.includes(quickViewItem.id) ? "Saved" : "Save"}
                     </button>
-                    <Link 
-                      href={`/order?material=${quickViewItem.id}`} 
-                      onClick={() => setQuickViewItem(null)}
-                      className="flex-[2] flex items-center justify-center gap-2 py-3 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition-colors cursor-pointer"
+                    <button 
+                      onClick={() => { addToCart(quickViewItem); setQuickViewItem(null); }}
+                      className="flex-[2] flex items-center justify-center gap-2 py-3 bg-orange-500 text-white rounded-xl font-bold hover:bg-orange-600 transition-colors cursor-pointer"
                     >
-                      <ShoppingCart className="w-4 h-4" /> Proceed to Order
-                    </Link>
+                      <ShoppingCart className="w-4 h-4" /> Add to Cart
+                    </button>
                   </div>
                 </div>
               </div>
