@@ -55,7 +55,7 @@
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.705 0.213 47.604); /* ✅ Premium Orange */
+  --primary: oklch(0.705 0.213 47.604);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
@@ -90,7 +90,7 @@
   --card-foreground: oklch(0.985 0 0);
   --popover: oklch(0.205 0 0);
   --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.705 0.213 47.604); /* ✅ Premium Orange for dark mode */
+  --primary: oklch(0.705 0.213 47.604);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.269 0 0);
   --secondary-foreground: oklch(0.985 0 0);
@@ -133,20 +133,18 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     touch-action: manipulation;
-    overflow-x: hidden; /* ✅ Prevents whole-page horizontal scroll */
+    overflow-x: hidden;
   }
 }
 
 @layer utilities {
-  /* 🪟 Glassmorphism Utility */
   .glass {
     @apply bg-background/80 backdrop-blur-xl border border-border/50 shadow-sm;
   }
 
-  /* 📜 Enhanced Custom Premium Scrollbar (Vertical & Horizontal) */
   .custom-scrollbar::-webkit-scrollbar {
-    width: 6px;  /* For vertical scrolling */
-    height: 6px; /* ✅ For horizontal scrolling (tabs, tables) */
+    width: 6px;
+    height: 6px;
   }
   
   .custom-scrollbar::-webkit-scrollbar-track {
@@ -164,7 +162,6 @@
     background: hsl(var(--muted-foreground) / 0.5);
   }
 
-  /* ✅ Hide scrollbar but keep functionality (optional utility) */
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
@@ -173,12 +170,10 @@
     scrollbar-width: none;
   }
 
-  /* 🎯 Accessible Focus Rings */
   *:focus-visible {
     @apply outline-none ring-2 ring-primary ring-offset-2 ring-offset-background;
   }
 
-  /* ✨ Shimmer Animation for Skeleton Loaders */
   @keyframes shimmer {
     0% {
       background-position: -1000px 0;
@@ -198,4 +193,76 @@
     );
     background-size: 1000px 100%;
   }
+}
+
+/* ============================================
+   🚫 NETLIFY BADGE REMOVAL (Valid CSS Only)
+   ============================================ */
+
+/* Target any element with "netlify" in class, id, or data attributes */
+[class*="netlify"],
+[id*="netlify"],
+[data-netlify],
+[data-testid*="netlify"],
+[aria-label*="Netlify"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  overflow: hidden !important;
+  position: absolute !important;
+  left: -9999px !important;
+  top: -9999px !important;
+}
+
+/* Target links pointing to Netlify */
+a[href*="netlify.com"],
+a[href*="netlify.app"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Target iframes from Netlify */
+iframe[src*="netlify"],
+iframe[title*="Netlify"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  border: 0 !important;
+}
+
+/* Target common badge class names */
+.netlify-badge,
+#netlify-badge,
+[class*="NetlifyBadge"],
+[class*="netlify-badge"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Hide parent containers that contain Netlify links (CSS4 :has) */
+div:has(a[href*="netlify.com"]),
+div:has(a[href*="netlify.app"]),
+div:has(img[src*="netlify"]),
+button:has(a[href*="netlify.com"]) {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Target the specific dark pill styling Netlify uses at bottom-right */
+div[style*="position: fixed"][style*="bottom"][style*="right"][style*="z-index"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
 }

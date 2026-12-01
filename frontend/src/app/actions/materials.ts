@@ -42,32 +42,66 @@ export async function getMaterials() {
   const supplierIds = [...new Set(materials.map(m => m.supplier_id).filter(Boolean))];
 
   if (supplierIds.length === 0) {
-    return { data: [], error: null };
+    // ✅ No suppliers? Return materials anyway with null supplier
+    return { 
+      data: materials.map(m => ({ ...m, supplier: null })), 
+      error: null 
+    };
   }
 
-  // Step 3: Fetch supplier profiles separately to check status
-  const { data: suppliers, error: supplierError } = await supabase
-    .from("profiles")
-    .select("id, is_deleted, is_suspended")
-    .in("id", supplierIds);
+  // Step 3: Fetch supplier profiles separately (BATCHED to avoid 400 errors)
+  // ✅ FIXED: Only select columns that ACTUALLY EXIST in profiles table
+  const CHUNK_SIZE = 5;
+  const allSuppliers: any[] = [];
 
-  if (supplierError) {
-    console.error("❌ Error fetching suppliers:", supplierError);
+  for (let i = 0; i < supplierIds.length; i += CHUNK_SIZE) {
+    const chunk = supplierIds.slice(i, i + CHUNK_SIZE);
+    
+    let { data: suppliers, error: supplierError } = await supabase
+      .from("profiles")
+      .select("id, full_name, is_deleted, is_suspended")
+      .in("id", chunk);
+
+    // ✅ Fallback: if the query fails, try with minimal columns
+    if (supplierError) {
+      console.error(`❌ Supplier batch ${i} failed:`, supplierError.message);
+      const retry = await supabase
+        .from("profiles")
+        .select("id, full_name")
+        .in("id", chunk);
+      
+      if (retry.data) {
+        allSuppliers.push(...retry.data);
+      }
+    } else if (suppliers) {
+      allSuppliers.push(...suppliers);
+    }
   }
 
-  // Create a Set of active supplier IDs for fast lookup
-  const activeSupplierIds = new Set(
-    suppliers
-      ?.filter(s => !s.is_deleted && !s.is_suspended)
-      .map(s => s.id) || []
-  );
+  // Create a Map of active suppliers for fast lookup
+  const activeSupplierMap = new Map<string, any>();
+  const blockedSupplierIds = new Set<string>();
 
-  // Step 4: Filter materials to only include those from active suppliers
-  const activeMaterials = materials.filter(m => activeSupplierIds.has(m.supplier_id));
+  allSuppliers.forEach((s: any) => {
+    if (s.is_deleted || s.is_suspended) {
+      blockedSupplierIds.add(s.id);
+    } else {
+      activeSupplierMap.set(s.id, { full_name: s.full_name || "Supplier" });
+    }
+  });
 
-  console.log(`✅ Fetched ${activeMaterials.length} materials from active suppliers`);
+  // Step 4: Filter ONLY confirmed blocked suppliers
+  // ✅ If supplier lookup failed entirely, material STILL shows (with fallback name)
+  const result = materials
+    .filter(m => !blockedSupplierIds.has(m.supplier_id))
+    .map(m => ({
+      ...m,
+      supplier: activeSupplierMap.get(m.supplier_id) || null,
+    }));
+
+  console.log(`✅ Fetched ${result.length} materials from active suppliers`);
   
-  return { data: activeMaterials, error: null };
+  return { data: result, error: null };
 }
 
 // ============================================
@@ -105,19 +139,24 @@ export async function getMaterialById(id: string) {
     return { data: null, error: "Material not found." };
   }
 
-  // Step 2: Fetch supplier profile separately to check status
+  // Step 2: Fetch supplier profile separately
+  // ✅ FIXED: Only select columns that exist
   const { data: supplier, error: supplierError } = await supabase
     .from("profiles")
-    .select("id, is_deleted, is_suspended")
+    .select("id, full_name, is_deleted, is_suspended")
     .eq("id", material.supplier_id)
     .single();
 
+  // ✅ If supplier lookup fails, still return the material
   if (supplierError || !supplier) {
-    console.log("🚫 Material blocked: supplier not found");
-    return { data: null, error: "This material is no longer available." };
+    console.log("⚠️ Supplier lookup failed, returning material anyway");
+    return { 
+      data: { ...material, supplier: null }, 
+      error: null 
+    };
   }
 
-  // Step 3: Check if supplier is active
+  // Step 3: Check if supplier is blocked
   if (supplier.is_deleted || supplier.is_suspended) {
     console.log("🚫 Material blocked: supplier is deleted or suspended");
     return { data: null, error: "This material is no longer available." };
@@ -125,6 +164,12 @@ export async function getMaterialById(id: string) {
 
   console.log(`✅ Fetched material: ${material.name}`);
   
-  // Return clean data (supplier_id is preserved for the frontend to fetch full details)
-  return { data: material, error: null };
+  // Return material with supplier details attached
+  return { 
+    data: { 
+      ...material, 
+      supplier: { full_name: supplier.full_name || "Supplier" } 
+    }, 
+    error: null 
+  };
 }

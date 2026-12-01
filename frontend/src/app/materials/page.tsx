@@ -11,7 +11,6 @@ import Link from "next/link";
 import Navbar from "@/components/navbar";
 import { useToast } from "@/components/providers/toast-provider";
 import { getMaterials } from "@/app/actions/materials";
-import { createClient } from "@/lib/supabase/client";
 
 interface Material {
   id: string;
@@ -25,14 +24,14 @@ interface Material {
   created_at: string;
   town?: string;
   lga?: string;
+  supplier?: {
+    full_name: string;
+  } | null;
 }
 
 interface Supplier {
   id: string;
   full_name: string;
-  state?: string;
-  town?: string;
-  lga?: string;
 }
 
 interface CartItem {
@@ -42,7 +41,6 @@ interface CartItem {
 
 export default function MaterialsPage() {
   const { addToast } = useToast();
-  const supabase = createClient();
   const [materials, setMaterials] = useState<Material[]>([]);
   const [suppliers, setSuppliers] = useState<Record<string, Supplier>>({});
   const [isLoading, setIsLoading] = useState(true);
@@ -92,6 +90,7 @@ export default function MaterialsPage() {
     }
   }, [cart, cartSupplierId, cartSupplierName]);
 
+  // ✅ FIXED: Fetch materials (supplier data now comes bundled from getMaterials)
   useEffect(() => {
     async function fetchMaterials() {
       setIsLoading(true);
@@ -106,26 +105,18 @@ export default function MaterialsPage() {
         console.log("✅ Materials fetched:", data?.length || 0, "items");
         setMaterials(data || []);
         
+        // ✅ Build supplier map from bundled data (no separate DB query needed!)
         if (data && data.length > 0) {
-          const validMaterials = data.filter(m => m.supplier_id);
-          const supplierIds = [...new Set(validMaterials.map(m => m.supplier_id))];
-          
-          if (supplierIds.length > 0) {
-            const { data: supplierData, error: supplierError } = await supabase
-              .from("profiles")
-              .select("id, full_name, state, town, lga")
-              .in("id", supplierIds);
-            
-            if (supplierError) {
-              console.error("❌ Error fetching suppliers:", supplierError);
-            } else {
-              if (supplierData) {
-                const supplierMap: Record<string, Supplier> = {};
-                supplierData.forEach(s => { supplierMap[s.id] = s; });
-                setSuppliers(supplierMap);
-              }
+          const supplierMap: Record<string, Supplier> = {};
+          data.forEach((m: Material) => {
+            if (m.supplier_id && m.supplier) {
+              supplierMap[m.supplier_id] = {
+                id: m.supplier_id,
+                full_name: m.supplier.full_name || "Supplier",
+              };
             }
-          }
+          });
+          setSuppliers(supplierMap);
         }
       }
       setIsLoading(false);
@@ -253,24 +244,19 @@ export default function MaterialsPage() {
       else if (filters.priceRange === "30000-45000") matchesPrice = item.price_per_ton > 30000 && item.price_per_ton <= 45000;
       else if (filters.priceRange === "45000+") matchesPrice = item.price_per_ton > 45000;
 
-      const supplier = suppliers[item.supplier_id];
+      // ✅ State filter now uses material's own town/lga (not supplier's)
       let matchesState = true;
       if (filters.state !== "all") {
-        if (!supplier) {
-          matchesState = false;
-        } else {
-          const selectedState = normalizeState(filters.state);
-          const supplierState = normalizeState(supplier.state);
-          const supplierTown = normalizeState(supplier.town);
-          const supplierLga = normalizeState(supplier.lga);
-          matchesState = 
-            supplierState === selectedState ||
-            supplierTown === selectedState ||
-            supplierLga === selectedState ||
-            (selectedState === "federal capital territory" && supplierTown?.includes("abuja")) ||
-            (getLocationString(item, supplier).toLowerCase().includes(selectedState));
-        }
+        const selectedState = normalizeState(filters.state);
+        const materialTown = normalizeState(item.town);
+        const materialLga = normalizeState(item.lga);
+        
+        matchesState = 
+          materialTown === selectedState ||
+          materialLga === selectedState ||
+          (selectedState === "federal capital territory" && materialTown?.includes("abuja"));
       }
+      
       return matchesSearch && matchesCategory && matchesPrice && matchesState;
     });
 
@@ -281,7 +267,7 @@ export default function MaterialsPage() {
     else if (filters.sortBy === "price-high") result.sort((a, b) => b.price_per_ton - a.price_per_ton);
 
     return result;
-  }, [searchQuery, filters, materials, suppliers, shuffleSeed]);
+  }, [searchQuery, filters, materials, shuffleSeed]);
 
   const nigerianStates = [
     "Abia", "Adamawa", "Akwa Ibom", "Anambra", "Bauchi", "Bayelsa", "Benue", "Borno", 
@@ -294,16 +280,10 @@ export default function MaterialsPage() {
   const formatNaira = (amount: number) => 
     new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(amount);
 
-  const getLocationString = (item: Material, supplier: Supplier | undefined) => {
+  const getLocationString = (item: Material) => {
     if (item.town && item.lga) return `${item.town}, ${item.lga}`;
     if (item.town) return item.town;
     if (item.lga) return item.lga;
-    if (supplier) {
-      if (supplier.town && supplier.lga) return `${supplier.town}, ${supplier.lga}`;
-      if (supplier.town) return supplier.town;
-      if (supplier.lga) return supplier.lga;
-      if (supplier.state) return supplier.state;
-    }
     return "Nigeria";
   };
 
@@ -525,7 +505,7 @@ export default function MaterialsPage() {
                             <p className="text-xs font-semibold truncate text-foreground">{supplier.full_name || "Supplier"}</p>
                             <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5">
                               <MapPin className="w-3 h-3 flex-shrink-0" />
-                              <span className="truncate">{getLocationString(item, supplier)}</span>
+                              <span className="truncate">{getLocationString(item)}</span>
                             </div>
                           </div>
                           <div className="flex items-center gap-1 text-xs text-yellow-500 flex-shrink-0">
@@ -536,7 +516,7 @@ export default function MaterialsPage() {
                       ) : (
                         <div className="flex items-center gap-2 text-xs text-muted-foreground">
                           <MapPin className="w-3 h-3 flex-shrink-0" />
-                          <span>{getLocationString(item, undefined)}</span>
+                          <span>{getLocationString(item)}</span>
                         </div>
                       )}
                     </div>
@@ -784,7 +764,7 @@ export default function MaterialsPage() {
                           <span>•</span>
                           <MapPin className="w-4 h-4 flex-shrink-0" />
                           <span className="font-medium text-foreground">
-                            {getLocationString(quickViewItem, suppliers[quickViewItem.supplier_id])}
+                            {getLocationString(quickViewItem)}
                           </span>
                         </div>
                       )}

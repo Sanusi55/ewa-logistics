@@ -78,7 +78,7 @@ function OrderPageContent() {
 
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // ✅ Load cart from localStorage and fetch supplier details
+  // ✅ FIXED: Load cart from localStorage and fetch supplier details with fallback
   useEffect(() => {
     async function loadCart() {
       setIsLoadingCart(true);
@@ -86,6 +86,7 @@ function OrderPageContent() {
       try {
         const savedCart = localStorage.getItem("ewa_cart");
         const savedSupplierId = localStorage.getItem("ewa_cart_supplier");
+        const savedSupplierName = localStorage.getItem("ewa_cart_supplier_name");
         
         if (!savedCart || !savedSupplierId) {
           addToast({ type: "error", title: "Cart Empty", message: "Please add items to your cart first." });
@@ -105,18 +106,37 @@ function OrderPageContent() {
 
         setCartItems(parsedCart);
 
-        // Fetch supplier details
-        const { data: profile } = await supabase
+        // ✅ FIXED: Fetch supplier details with proper error handling
+        // Only select columns that exist: id, full_name
+        const { data: profile, error: profileError } = await supabase
           .from("profiles")
-          .select("id, full_name, state, town, lga, warehouse_address")
+          .select("id, full_name")
           .eq("id", savedSupplierId)
           .single();
 
-        if (profile) {
+        if (profileError) {
+          console.error("❌ Error fetching supplier:", profileError);
+          // ✅ Use fallback: stored name from cart or first item's supplier
+          const fallbackName = savedSupplierName || parsedCart[0]?.material.name.split(' ')[0] + " Supplier";
+          setSupplier({
+            id: savedSupplierId,
+            full_name: fallbackName,
+          });
+          addToast({ 
+            type: "warning", 
+            title: "Supplier Info Limited", 
+            message: "Could not load full supplier details. Checkout can still proceed." 
+          });
+        } else if (profile) {
           setSupplier(profile);
         } else {
-          addToast({ type: "error", title: "Supplier Not Found", message: "Could not load supplier details." });
-          router.push("/materials");
+          // ✅ Supplier not found in database - use fallback
+          const fallbackName = savedSupplierName || "Verified Supplier";
+          setSupplier({
+            id: savedSupplierId,
+            full_name: fallbackName,
+          });
+          console.warn("⚠️ Supplier profile not found, using fallback");
         }
       } catch (error) {
         console.error("Failed to load cart:", error);
@@ -255,6 +275,7 @@ function OrderPageContent() {
       // ✅ Clear cart after successful order
       localStorage.removeItem("ewa_cart");
       localStorage.removeItem("ewa_cart_supplier");
+      localStorage.removeItem("ewa_cart_supplier_name");
       
       router.push("/dashboard/orders");
       

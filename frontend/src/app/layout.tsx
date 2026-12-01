@@ -9,7 +9,7 @@ import MaterialCalculator from "@/components/material-calculator";
 import CursorSpotlight from "@/components/cursor-spotlight";
 import PWAInstallPrompt from "@/components/pwa-install-prompt";
 import Footer from "@/components/footer";
-import OneSignalInit from "@/components/OneSignalInit"; // ✅ NEW: OneSignal Init component
+import OneSignalInit from "@/components/OneSignalInit";
 
 export const viewport: Viewport = {
   themeColor: "#f97316",
@@ -89,15 +89,13 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/icons/icon-72x72.png", sizes: "72x72", type: "image/png" },
-      { url: "/icons/icon-96x96.png", sizes: "96x96", type: "image/png" },
-      { url: "/icons/icon-128x128.png", sizes: "128x128", type: "image/png" },
       { url: "/icons/icon-192x192.png", sizes: "192x192", type: "image/png" },
       { url: "/icons/icon-512x512.png", sizes: "512x512", type: "image/png" },
     ],
     apple: [
-      { url: "/icons/icon-152x152.png", sizes: "152x152", type: "image/png" },
+      { url: "/icons/icon-192x192.png", sizes: "192x192", type: "image/png" },
     ],
+    shortcut: ["/icons/icon-192x192.png"],
   },
   other: {
     "apple-mobile-web-app-capable": "yes",
@@ -119,6 +117,9 @@ export default function RootLayout({
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Geist+Mono:wght@100..900&display=swap" rel="stylesheet" />
         
+        {/* ✅ Apple Touch Icon for iOS devices */}
+        <link rel="apple-touch-icon" href="/icons/icon-192x192.png" />
+        
         <style>{`
           :root {
             --font-geist-sans: 'Geist', sans-serif;
@@ -127,17 +128,18 @@ export default function RootLayout({
         `}</style>
       </head>
       <body className="antialiased flex flex-col min-h-screen">
-        {/* ✅ NEW: Initialize OneSignal on the client side */}
-        <OneSignalInit />
-        
-        <CursorSpotlight />
-        
         <ThemeProvider
           attribute="class"
           defaultTheme="system"
           enableSystem
           disableTransitionOnChange
         >
+          {/* ✅ CursorSpotlight moved inside ThemeProvider for theme consistency */}
+          <CursorSpotlight />
+          
+          {/* ✅ OneSignal initialization */}
+          <OneSignalInit />
+          
           <ToastProvider>
             <main className="flex-1">
               {children}
@@ -145,6 +147,7 @@ export default function RootLayout({
             
             <Footer />
             
+            {/* ✅ Client-side widgets */}
             <ChatWidget />
             <CommandPalette />
             <MaterialCalculator />
